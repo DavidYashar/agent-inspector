@@ -6,7 +6,7 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 
 ## Status
 
-2026-12-19: test plan, fixtures, four DSH + Codex trial rounds (36 valid runs), and real gold case C01 are complete. Contracts, DSH reader, and the first examiner are built. The first blind C01 run returned a valid Finding and scored a partial pass (4/5 criteria; localization boundary). See [first build slice](docs/first-build-slice.md) and [C01 examiner run 1](docs/c01-examiner-run-1.md).
+2026-12-19: test plan, fixtures, four DSH + Codex trial rounds (36 valid runs), and real gold case C01 are complete. Contracts, DSH reader, examiner, and a mechanical C01 scorer are built. The first blind result scored 80% and exposed an ambiguous localization definition; after settling it, run 2 localized correctly (101018 plan commitment, 101035 first state change) and still scored 80% on two different partial criteria. See [C01 examiner run 1](docs/c01-examiner-run-1.md) and [run 2](docs/c01-examiner-run-2.md).
 
 ## Files
 
@@ -18,6 +18,8 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 - [Results](tests/goldset/results/run-1.json) - sanitized labels and checks for each valid trial.
 - [C01 examiner run 1](docs/c01-examiner-run-1.md) - first blind examiner result and rubric score.
 - [C01 result record](tests/goldset/results/c01-examiner-run-1.json) - model output, usage, and grading.
+- [C01 examiner run 2](docs/c01-examiner-run-2.md) - clarified definitions, corrected localization, and remaining partial criteria.
+- [C01 scoring spec](tests/goldset/real-cases/c01_scoring.json) - deterministic machine-readable rubric checks.
 - [First build slice](docs/first-build-slice.md) - schemas, DSH reader, and C01 normalized trace.
 - [Contracts](agent_inspector/models.py) - AgentProfile, RunTrace, Finding; generated JSON Schema files under `schemas/`.
 

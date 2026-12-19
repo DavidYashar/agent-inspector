@@ -11,6 +11,7 @@ from pathlib import Path
 from .dsh import build_dsh_trace
 from .examiner import DeepSeekClient, ExaminerError, examine
 from .models import AgentProfile, Finding, RunTrace
+from .scoring import score_c01
 from .validate import validate_finding_evidence
 
 
@@ -41,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     examine_parser.add_argument("--api-key-env", default="DEEPSEEK_API_KEY")
     examine_parser.add_argument("--max-repairs", type=int, default=1)
 
+    score_parser = sub.add_parser("score-c01", help="mechanically score a C01 Finding against the settled rubric")
+    score_parser.add_argument("--finding", required=True, type=Path)
+    score_parser.add_argument("--trace", required=True, type=Path)
+    score_parser.add_argument("--out", type=Path)
+
     args = parser.parse_args(argv)
     if args.command == "slice-dsh":
         trace = build_dsh_trace(
@@ -61,6 +67,15 @@ def main(argv: list[str] | None = None) -> int:
         finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
         validate_finding_evidence(finding, trace)
         print(json.dumps({"valid": True, "evidence_refs": len(finding.evidence)}))
+        return 0
+    if args.command == "score-c01":
+        trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
+        finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
+        report = score_c01(finding, trace)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"overall": report.overall, "score_percent": report.score_percent, "counts": report.counts}))
         return 0
     if args.command == "examine":
         api_key = os.environ.get(args.api_key_env)

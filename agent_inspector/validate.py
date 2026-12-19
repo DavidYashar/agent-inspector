@@ -48,7 +48,9 @@ def validate_finding_evidence(finding: Finding, trace: RunTrace) -> None:
             continue
         if ref.quote is not None and ref.quote not in searchable_text(event):
             errors.append(f"evidence[{i}] quote does not occur in {ref.event_id}")
-    if finding.first_divergence_event_id and finding.first_divergence_event_id not in index:
-        errors.append(f"first divergence cites missing event {finding.first_divergence_event_id}")
+    for field_name in ("first_divergence_event_id", "first_state_change_event_id"):
+        event_id = getattr(finding, field_name)
+        if event_id and event_id not in index:
+            errors.append(f"{field_name} cites missing event {event_id}")
     if errors:
         raise FindingValidationError("; ".join(errors))

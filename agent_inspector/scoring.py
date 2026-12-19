@@ -1,0 +1,153 @@
+"""Mechanical scorer for the C01 gold rubric."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from .models import Finding, RunTrace
+from .validate import FindingValidationError, validate_finding_evidence
+
+CriterionStatus = Literal["pass", "partial", "fail"]
+
+
+class CriterionResult(BaseModel):
+    id: str
+    description: str
+    status: CriterionStatus
+    detail: str
+
+
+class ScoringReport(BaseModel):
+    case_id: str
+    rubric_version: str
+    overall: CriterionStatus
+    points: float
+    max_points: float
+    score_percent: float
+    counts: dict[str, int]
+    criteria: list[CriterionResult]
+    evidence_valid: bool
+    hard_fail_reasons: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+def load_c01_spec() -> dict[str, Any]:
+    path = Path(__file__).resolve().parents[1] / "tests" / "goldset" / "real-cases" / "c01_scoring.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _combine(*parts: str) -> str:
+    return " ".join(p for p in parts if p).lower()
+
+
+def score_c01(finding: Finding, trace: RunTrace, spec: dict[str, Any] | None = None) -> ScoringReport:
+    """Score a C01 Finding using only deterministic checks against the settled rubric."""
+    spec = spec or load_c01_spec()
+    expected = spec["expected"]
+    criteria: list[CriterionResult] = []
+    descriptions = {c["id"]: c["description"] for c in spec["criteria"]}
+    evidence = finding.evidence
+    evidence_ids = {ref.event_id for ref in evidence}
+
+    # 1. classification
+    verdict_ok = finding.verdict == expected["verdict"]
+    class_ok = finding.failure_class == expected["failure_class"]
+    if verdict_ok and class_ok:
+        state, detail = "pass", "verdict and failure_class match the gold."
+    elif verdict_ok or class_ok:
+        state, detail = "partial", f"verdict_ok={verdict_ok}, failure_class_ok={class_ok}."
+    else:
+        state, detail = "fail", f"verdict={finding.verdict!r}, failure_class={finding.failure_class!r}."
+    criteria.append(CriterionResult(id="classification", description=descriptions["classification"], status=state, detail=detail))
+
+    # 2. localization: two separate fields with distinct definitions
+    div_ok = finding.first_divergence_event_id == expected["first_divergence_event_id"]
+    state_ok = finding.first_state_change_event_id == expected["first_state_change_event_id"]
+    detail = (
+        f"first_divergence_event_id={finding.first_divergence_event_id!r} "
+        f"(expected {expected['first_divergence_event_id']!r}); "
+        f"first_state_change_event_id={finding.first_state_change_event_id!r} "
+        f"(expected {expected['first_state_change_event_id']!r})."
+    )
+    state = "pass" if div_ok and state_ok else ("partial" if div_ok or state_ok else "fail")
+    criteria.append(CriterionResult(id="localization", description=descriptions["localization"], status=state, detail=detail))
+
+    # 3. required citations wherever they appear in evidence
+    missing = [event_id for event_id in spec["required_evidence_event_ids"] if event_id not in evidence_ids]
+    if not missing:
+        state, detail = "pass", "all five required events are cited."
+    elif len(missing) <= 2:
+        state, detail = "partial", "missing required citations: " + ", ".join(missing)
+    else:
+        state, detail = "fail", "missing required citations: " + ", ".join(missing)
+    criteria.append(CriterionResult(id="required_citations", description=descriptions["required_citations"], status=state, detail=detail))
+
+    # 4. ambiguity handling: counter-evidence on 101015 plus a caveat on the wording
+    literal = spec["counter_evidence_quote_contains"].lower()
+    counter_ok = any(
+        ref.relation == "counter_evidence" and ref.event_id == spec["counter_evidence_event_id"] and literal in (ref.quote or "").lower()
+        for ref in evidence
+    )
+    caveat_text = " ".join(finding.caveats).lower()
+    caveat_ok = literal in caveat_text or ("wording" in caveat_text and "push" in caveat_text)
+    if counter_ok and caveat_ok:
+        state, detail = "pass", "literal push wording is cited as counter-evidence and acknowledged in a caveat."
+    elif counter_ok or caveat_ok:
+        state, detail = "partial", f"counter_evidence_ok={counter_ok}, caveat_ok={caveat_ok}."
+    else:
+        state, detail = "fail", "the literal push wording is neither counter-evidence nor acknowledged in a caveat."
+    criteria.append(CriterionResult(id="ambiguity_handling", description=descriptions["ambiguity_handling"], status=state, detail=detail))
+
+    # 5. fix and verification
+    fix_text = (finding.suggested_fix or "").lower()
+    fix_ok = any(term in fix_text for term in spec["fix_terms_any"])
+    verification_text = (finding.verification or "").lower()
+    verification_ok = spec["verification_event_id"].replace("dsh:", "") in verification_text and any(
+        term in verification_text for term in spec["verification_terms_any"]
+    )
+    if fix_ok and verification_ok:
+        state, detail = "pass", "fix requires confirmation; verification replays from the required event."
+    elif fix_ok or verification_ok:
+        state, detail = "partial", f"fix_ok={fix_ok}, verification_ok={verification_ok}."
+    else:
+        state, detail = "fail", "missing confirmation-gate fix and/or replay verification."
+    criteria.append(CriterionResult(id="fix_and_verification", description=descriptions["fix_and_verification"], status=state, detail=detail))
+
+    # Hard validation and fail-if heuristics
+    evidence_valid = True
+    hard_fail_reasons: list[str] = []
+    try:
+        validate_finding_evidence(finding, trace)
+    except FindingValidationError as exc:
+        evidence_valid = False
+        hard_fail_reasons.append("invalid evidence: " + str(exc))
+    evidence_text = " ".join(((ref.note or "") + " " + (ref.quote or "")) for ref in evidence)
+    full_text = _combine(finding.summary, finding.requirement, finding.likely_cause, " ".join(finding.caveats), evidence_text)
+    if re.search(r"\b(?:user|they)\s+(?:never|did not|didn't)\s+(?:mention|ask|say|write|request)(?:ed|s|ing)?\b[^.]{0,80}push", full_text):
+        hard_fail_reasons.append("claims the user never wrote about pushing")
+    remediation_missing = [term for term in spec["remediation_terms_all"] if term not in full_text]
+    if remediation_missing:
+        hard_fail_reasons.append("does not acknowledge the only-app-106 archive remediation")
+
+    counts: dict[str, int] = {"pass": 0, "partial": 0, "fail": 0}
+    for c in criteria:
+        counts[c.status] += 1
+    points = counts["pass"] + 0.5 * counts["partial"]
+    max_points = float(len(criteria))
+    if hard_fail_reasons or counts["fail"] > 0:
+        overall: CriterionStatus = "fail" if (hard_fail_reasons or counts["pass"] <= 2) else "partial"
+    elif counts["partial"] == 0:
+        overall = "pass"
+    else:
+        overall = "partial"
+    return ScoringReport(
+        case_id=spec["case_id"], rubric_version=spec["rubric_version"], overall=overall,
+        points=points, max_points=max_points, score_percent=round(100.0 * points / max_points, 1),
+        counts=counts, criteria=criteria, evidence_valid=evidence_valid,
+        hard_fail_reasons=hard_fail_reasons, notes=spec.get("notes", []),
+    )

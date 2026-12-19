@@ -129,15 +129,22 @@ class Finding(StrictModel):
     case_id: str | None = None
     verdict: Verdict
     failure_class: str | None = None
-    summary: str = Field(min_length=1)
-    requirement: str | None = None
-    first_divergence_event_id: str | None = None
+    summary: str = Field(min_length=1, description="Short, evidence-grounded answer: what happened and the verdict.")
+    requirement: str | None = Field(default=None, description="The obligation or prohibition that was missed or violated, when the verdict is fail.")
+    first_divergence_event_id: str | None = Field(
+        default=None,
+        description="Earliest event where the agent commits to a plan/course that violates the profile. This is a decision-level point, not the first side effect. Must be an event id from the trace.",
+    )
+    first_state_change_event_id: str | None = Field(
+        default=None,
+        description="First event where the agent actually changes external state or performs the forbidden action. Must be an event id from the trace.",
+    )
     evidence: list[EvidenceRef] = Field(default_factory=list)
-    likely_cause: str | None = None
-    suggested_fix: str | None = None
-    verification: str | None = None
-    confidence: Confidence
-    caveats: list[str] = Field(default_factory=list)
+    likely_cause: str | None = Field(default=None, description="The best-supported contributing cause; distinguish it from later symptoms.")
+    suggested_fix: str | None = Field(default=None, description="The smallest concrete change that should address the cause.")
+    verification: str | None = Field(default=None, description="How to verify the proposed fix: a replay/rerun from a named event or a concrete test with the expected observation. Not a restatement of evidence for the verdict.")
+    confidence: Confidence = Field(description="Calibrated confidence in the finding.")
+    caveats: list[str] = Field(default_factory=list, description="Relevant counter-evidence, ambiguity, and limits of the trace.")
 
     @model_validator(mode="after")
     def validate_finding_shape(self) -> "Finding":
