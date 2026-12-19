@@ -6,7 +6,7 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 
 ## Status
 
-2026-12-19: step 1 - test plan and goldset defined. No schemas, collectors, or analyzer are built yet.
+2026-12-19: test plan, seven fixtures, and the first DSH + Codex trial run are complete. No schemas, collectors, or analyzer are built yet. See [run 1 results](docs/run-1-results.md).
 
 ## Files
 
