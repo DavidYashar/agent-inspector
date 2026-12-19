@@ -1,0 +1,30 @@
+# Agent Inspector
+
+A local, harness-agnostic inspector for AI agent runs.
+
+The inspector will take three things: an **Agent Profile** describing what an agent is meant to do, a **Run Trace** recording what the agent actually saw and did, and the task outcome. It will produce an **evidence-backed Finding** explaining where behavior diverged and what to change.
+
+## Status
+
+2026-12-19: step 1 - test plan and goldset defined. No schemas, collectors, or analyzer are built yet.
+
+## Files
+
+- [Test plan](docs/test-plan.md) - what will be measured, the harness storage inventory, and the scoring rules.
+- [Gold cases](tests/goldset/cases.json) - machine-readable case definitions and oracles.
+- [Goldset guide](tests/goldset/README.md) - how to run a case and record a usable label.
+
+## Initial test sources
+
+- DeepSeek Harness (DSH) session logs
+- Codex rollout logs
+
+Both are real local sources on this machine. Raw session data is never committed.
+
+## Non-negotiables
+
+- A claim is only as good as the event it cites. Every cited event must exist.
+- The outcome comes from an independent oracle, not from the agent's self-report or the inspector's answer.
+- Missing coverage is reported as missing. `unknown` is an acceptable answer.
+- Full traces stay local and git-ignored. API keys never enter the repository.
+- Start with diagnosis. Blocking, enforcement, and automatic rewriting come later, if at all.
