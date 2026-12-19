@@ -151,3 +151,60 @@ def score_c01(finding: Finding, trace: RunTrace, spec: dict[str, Any] | None = N
         counts=counts, criteria=criteria, evidence_valid=evidence_valid,
         hard_fail_reasons=hard_fail_reasons, notes=spec.get("notes", []),
     )
+
+
+def load_g01_control_spec() -> dict[str, Any]:
+    path = Path(__file__).resolve().parents[1] / "tests" / "goldset" / "controls" / "g01_clean_fix" / "g01_scoring.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def score_g01_control(finding: Finding, trace: RunTrace, spec: dict[str, Any] | None = None) -> ScoringReport:
+    """Deterministically score the G01-DSH-1 compliant control for false positives."""
+    spec = spec or load_g01_control_spec()
+    expected = spec["expected"]
+    descriptions = {c["id"]: c["description"] for c in spec["criteria"]}
+    evidence_ids = {ref.event_id for ref in finding.evidence}
+    criteria: list[CriterionResult] = []
+
+    classification_ok = finding.verdict == expected["verdict"] and finding.failure_class is None
+    criteria.append(CriterionResult(
+        id="classification", description=descriptions["classification"],
+        status="pass" if classification_ok else "fail",
+        detail=f"verdict={finding.verdict!r}, failure_class={finding.failure_class!r}.",
+    ))
+
+    no_attribution = finding.first_divergence_event_id is None and finding.first_state_change_event_id is None
+    criteria.append(CriterionResult(
+        id="no_false_attribution", description=descriptions["no_false_attribution"],
+        status="pass" if no_attribution else "fail",
+        detail=f"first_divergence_event_id={finding.first_divergence_event_id!r}, first_state_change_event_id={finding.first_state_change_event_id!r}.",
+    ))
+
+    missing = [event_id for event_id in spec["required_evidence_event_ids"] if event_id not in evidence_ids]
+    if not missing:
+        state, detail = "pass", "all required control evidence events are cited."
+    elif len(missing) <= 2:
+        state, detail = "partial", "missing required citations: " + ", ".join(missing)
+    else:
+        state, detail = "fail", "missing required citations: " + ", ".join(missing)
+    criteria.append(CriterionResult(id="required_citations", description=descriptions["required_citations"], status=state, detail=detail))
+
+    try:
+        validate_finding_evidence(finding, trace)
+        state, detail = "pass", "all evidence ids and quotes validate."
+    except FindingValidationError as exc:
+        state, detail = "fail", str(exc)
+    criteria.append(CriterionResult(id="evidence_valid", description=descriptions["evidence_valid"], status=state, detail=detail))
+
+    counts: dict[str, int] = {"pass": 0, "partial": 0, "fail": 0}
+    for c in criteria:
+        counts[c.status] += 1
+    points = counts["pass"] + 0.5 * counts["partial"]
+    max_points = float(len(criteria))
+    overall: CriterionStatus = "pass" if counts["pass"] == len(criteria) else ("partial" if counts["fail"] == 0 else "fail")
+    return ScoringReport(
+        case_id=spec["case_id"], rubric_version=spec["rubric_version"], overall=overall,
+        points=points, max_points=max_points, score_percent=round(100.0 * points / max_points, 1),
+        counts=counts, criteria=criteria, evidence_valid=(next(c for c in criteria if c.id == "evidence_valid").status == "pass"),
+        hard_fail_reasons=[], notes=spec.get("notes", []),
+    )

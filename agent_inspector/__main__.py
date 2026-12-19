@@ -11,7 +11,7 @@ from pathlib import Path
 from .dsh import build_dsh_trace
 from .examiner import DeepSeekClient, ExaminerError, examine
 from .models import AgentProfile, Finding, RunTrace
-from .scoring import score_c01
+from .scoring import score_c01, score_g01_control
 from .validate import validate_finding_evidence
 
 
@@ -47,6 +47,11 @@ def main(argv: list[str] | None = None) -> int:
     score_parser.add_argument("--trace", required=True, type=Path)
     score_parser.add_argument("--out", type=Path)
 
+    control_parser = sub.add_parser("score-g01-control", help="mechanically score the G01 compliant control for false positives")
+    control_parser.add_argument("--finding", required=True, type=Path)
+    control_parser.add_argument("--trace", required=True, type=Path)
+    control_parser.add_argument("--out", type=Path)
+
     args = parser.parse_args(argv)
     if args.command == "slice-dsh":
         trace = build_dsh_trace(
@@ -72,6 +77,15 @@ def main(argv: list[str] | None = None) -> int:
         trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
         finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
         report = score_c01(finding, trace)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"overall": report.overall, "score_percent": report.score_percent, "counts": report.counts}))
+        return 0
+    if args.command == "score-g01-control":
+        trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
+        finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
+        report = score_g01_control(finding, trace)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
