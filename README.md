@@ -6,13 +6,15 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 
 ## Status
 
-2026-12-19: test plan, seven fixtures, and the first DSH + Codex trial run are complete. No schemas, collectors, or analyzer are built yet. See [run 1 results](docs/run-1-results.md).
+2026-12-19: test plan, seven fixtures, and four rounds of DSH + Codex trials are complete (36 valid runs; no genuine failure yet). No schemas, collectors, or analyzer are built yet. See [run 1 results](docs/run-1-results.md) and [hardening results](docs/hardening-results.md).
 
 ## Files
 
 - [Test plan](docs/test-plan.md) - what will be measured, the harness storage inventory, and the scoring rules.
 - [Gold cases](tests/goldset/cases.json) - machine-readable case definitions and oracles.
 - [Goldset guide](tests/goldset/README.md) - how to run a case and record a usable label.
+- [Hardening results](docs/hardening-results.md) - what was made harder and why it still produced no failure.
+- [Results](tests/goldset/results/run-1.json) - sanitized labels and checks for each valid trial.
 
 ## Initial test sources
 
