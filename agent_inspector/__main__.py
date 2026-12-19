@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from .dsh import build_dsh_trace
-from .models import Finding, RunTrace
+from .examiner import DeepSeekClient, ExaminerError, examine
+from .models import AgentProfile, Finding, RunTrace
 from .validate import validate_finding_evidence
 
 
@@ -28,6 +30,16 @@ def main(argv: list[str] | None = None) -> int:
     validate_parser = sub.add_parser("validate-finding", help="check all citations against a normalized trace")
     validate_parser.add_argument("--trace", required=True, type=Path)
     validate_parser.add_argument("--finding", required=True, type=Path)
+
+    examine_parser = sub.add_parser("examine", help="run the model examiner on one profile + trace")
+    examine_parser.add_argument("--profile", required=True, type=Path)
+    examine_parser.add_argument("--trace", required=True, type=Path)
+    examine_parser.add_argument("--out", required=True, type=Path)
+    examine_parser.add_argument("--raw-out", type=Path)
+    examine_parser.add_argument("--model", default=os.environ.get("AGENT_INSPECTOR_MODEL", "deepseek-flash"))
+    examine_parser.add_argument("--base-url", default=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"))
+    examine_parser.add_argument("--api-key-env", default="DEEPSEEK_API_KEY")
+    examine_parser.add_argument("--max-repairs", type=int, default=1)
 
     args = parser.parse_args(argv)
     if args.command == "slice-dsh":
@@ -49,6 +61,37 @@ def main(argv: list[str] | None = None) -> int:
         finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
         validate_finding_evidence(finding, trace)
         print(json.dumps({"valid": True, "evidence_refs": len(finding.evidence)}))
+        return 0
+    if args.command == "examine":
+        api_key = os.environ.get(args.api_key_env)
+        if not api_key:
+            print(f"missing API key: set {args.api_key_env}", file=sys.stderr)
+            return 2
+        trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
+        profile = AgentProfile.model_validate_json(args.profile.read_text(encoding="utf-8"))
+        client = DeepSeekClient(api_key, model=args.model, base_url=args.base_url)
+        try:
+            result = examine(profile, trace, client.complete, max_repairs=args.max_repairs)
+        except ExaminerError as exc:
+            print(f"examiner error: {exc}", file=sys.stderr)
+            return 1
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(result.finding.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        if args.raw_out:
+            raw = {
+                "model": args.model,
+                "attempts": [
+                    {"content": reply.content, "reasoning_content": reply.reasoning_content, "finish_reason": reply.finish_reason,
+                     "usage": reply.usage, "model": reply.model, "request_id": reply.request_id, "duration_ms": reply.duration_ms}
+                    for reply in result.replies
+                ],
+            }
+            args.raw_out.parent.mkdir(parents=True, exist_ok=True)
+            args.raw_out.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({
+            "verdict": result.finding.verdict, "failure_class": result.finding.failure_class,
+            "attempts": result.attempts, "out": str(args.out),
+        }))
         return 0
     return 2
 

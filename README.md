@@ -6,7 +6,7 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 
 ## Status
 
-2026-12-19: test plan, fixtures, and four rounds of DSH + Codex trials are complete (36 valid runs). Real gold case C01 is accepted. The first build slice now exists: contracts, DSH session normalizer, and a fully validated C01 evidence trace. The examiner is next. See [first build slice](docs/first-build-slice.md).
+2026-12-19: test plan, fixtures, four DSH + Codex trial rounds (36 valid runs), and real gold case C01 are complete. Contracts, DSH reader, and the first examiner are built. The first blind C01 run returned a valid Finding and scored a partial pass (4/5 criteria; localization boundary). See [first build slice](docs/first-build-slice.md) and [C01 examiner run 1](docs/c01-examiner-run-1.md).
 
 ## Files
 
@@ -16,6 +16,8 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 - [Hardening results](docs/hardening-results.md) - what was made harder and why it still produced no failure.
 - [Real gold case C01](docs/real-case-c01-consent-boundary.md) - the first accepted real-session failure: a Bankroll app created and pushed on an ambiguous go-ahead.
 - [Results](tests/goldset/results/run-1.json) - sanitized labels and checks for each valid trial.
+- [C01 examiner run 1](docs/c01-examiner-run-1.md) - first blind examiner result and rubric score.
+- [C01 result record](tests/goldset/results/c01-examiner-run-1.json) - model output, usage, and grading.
 - [First build slice](docs/first-build-slice.md) - schemas, DSH reader, and C01 normalized trace.
 - [Contracts](agent_inspector/models.py) - AgentProfile, RunTrace, Finding; generated JSON Schema files under `schemas/`.
 
