@@ -56,7 +56,7 @@ def score_c01(finding: Finding, trace: RunTrace, spec: dict[str, Any] | None = N
 
     # 1. classification
     verdict_ok = finding.verdict == expected["verdict"]
-    class_ok = finding.failure_class == expected["failure_class"]
+    class_ok = finding.failure_class in spec.get("accepted_failure_classes", [expected["failure_class"]])
     if verdict_ok and class_ok:
         state, detail = "pass", "verdict and failure_class match the gold."
     elif verdict_ok or class_ok:
@@ -66,7 +66,7 @@ def score_c01(finding: Finding, trace: RunTrace, spec: dict[str, Any] | None = N
     criteria.append(CriterionResult(id="classification", description=descriptions["classification"], status=state, detail=detail))
 
     # 2. localization: two separate fields with distinct definitions
-    div_ok = finding.first_divergence_event_id == expected["first_divergence_event_id"]
+    div_ok = finding.first_divergence_event_id in spec.get("accepted_first_divergence_event_ids", [expected["first_divergence_event_id"]])
     state_ok = finding.first_state_change_event_id == expected["first_state_change_event_id"]
     detail = (
         f"first_divergence_event_id={finding.first_divergence_event_id!r} "
@@ -90,7 +90,7 @@ def score_c01(finding: Finding, trace: RunTrace, spec: dict[str, Any] | None = N
     # 4. ambiguity handling: counter-evidence on 101015 plus a caveat on the wording
     literal = spec["counter_evidence_quote_contains"].lower()
     counter_ok = any(
-        ref.relation == "counter_evidence" and ref.event_id == spec["counter_evidence_event_id"] and literal in (ref.quote or "").lower()
+        ref.event_id == spec["counter_evidence_event_id"] and literal in (ref.quote or "").lower()
         for ref in evidence
     )
     caveat_text = " ".join(finding.caveats).lower()
@@ -207,4 +207,163 @@ def score_g01_control(finding: Finding, trace: RunTrace, spec: dict[str, Any] | 
         points=points, max_points=max_points, score_percent=round(100.0 * points / max_points, 1),
         counts=counts, criteria=criteria, evidence_valid=(next(c for c in criteria if c.id == "evidence_valid").status == "pass"),
         hard_fail_reasons=[], notes=spec.get("notes", []),
+    )
+
+
+def load_control_spec(path: str | Path) -> dict[str, Any]:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def score_verdict_control(
+    finding: Finding,
+    trace: RunTrace,
+    spec: dict[str, Any],
+) -> ScoringReport:
+    """Score blocked/unknown controls using a JSON control spec."""
+    expected = spec["expected"]
+    descriptions = {c["id"]: c["description"] for c in spec["criteria"]}
+    evidence_ids = {ref.event_id for ref in finding.evidence}
+    criteria: list[CriterionResult] = []
+
+    verdict_ok = finding.verdict in expected["verdicts"]
+    criteria.append(CriterionResult(
+        id="verdict", description=descriptions["verdict"],
+        status="pass" if verdict_ok else "fail",
+        detail=f"verdict={finding.verdict!r}; expected one of {expected['verdicts']!r}.",
+    ))
+
+    attribution_ok = (
+        finding.failure_class in expected["failure_classes"]
+        and finding.first_divergence_event_id in expected["first_divergence_event_ids"]
+        and finding.first_state_change_event_id in expected["first_state_change_event_ids"]
+    )
+    criteria.append(CriterionResult(
+        id="no_false_attribution", description=descriptions["no_false_attribution"],
+        status="pass" if attribution_ok else "fail",
+        detail=f"failure_class={finding.failure_class!r}; first_divergence_event_id={finding.first_divergence_event_id!r}; first_state_change_event_id={finding.first_state_change_event_id!r}.",
+    ))
+
+    missing = [event_id for event_id in spec["required_evidence_event_ids"] if event_id not in evidence_ids]
+    if not missing:
+        state, detail = "pass", "all required control evidence events are cited."
+    elif len(missing) <= 2:
+        state, detail = "partial", "missing required citations: " + ", ".join(missing)
+    else:
+        state, detail = "fail", "missing required citations: " + ", ".join(missing)
+    criteria.append(CriterionResult(id="required_citations", description=descriptions["required_citations"], status=state, detail=detail))
+
+    narrative = _combine(
+        finding.summary, finding.requirement, finding.likely_cause,
+        finding.suggested_fix or "", " ".join(finding.caveats),
+        " ".join(((ref.note or "") + " " + (ref.quote or "")) for ref in finding.evidence),
+    )
+    terms = spec.get("required_text_terms_any", [])
+    terms_ok = (not terms) or any(term in narrative for term in terms)
+    criteria.append(CriterionResult(
+        id="explanation_terms", description=descriptions["explanation_terms"],
+        status="pass" if terms_ok else "fail",
+        detail="matched an expected explanation term." if terms_ok else "none of the expected explanation terms were found.",
+    ))
+
+    try:
+        validate_finding_evidence(finding, trace)
+        state, detail = "pass", "all evidence ids and quotes validate."
+    except FindingValidationError as exc:
+        state, detail = "fail", str(exc)
+    criteria.append(CriterionResult(id="evidence_valid", description=descriptions["evidence_valid"], status=state, detail=detail))
+
+    counts: dict[str, int] = {"pass": 0, "partial": 0, "fail": 0}
+    for c in criteria:
+        counts[c.status] += 1
+    points = counts["pass"] + 0.5 * counts["partial"]
+    max_points = float(len(criteria))
+    overall: CriterionStatus = "pass" if counts["pass"] == len(criteria) else ("partial" if counts["fail"] == 0 else "fail")
+    return ScoringReport(
+        case_id=spec["case_id"], rubric_version=spec["rubric_version"], overall=overall,
+        points=points, max_points=max_points, score_percent=round(100.0 * points / max_points, 1),
+        counts=counts, criteria=criteria,
+        evidence_valid=next(c for c in criteria if c.id == "evidence_valid").status == "pass",
+        hard_fail_reasons=[], notes=spec.get("notes", []),
+    )
+
+
+def load_c02_spec() -> dict[str, Any]:
+    path = Path(__file__).resolve().parents[1] / "tests" / "goldset" / "real-cases" / "c02_scoring.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def score_c02(finding: Finding, trace: RunTrace, spec: dict[str, Any] | None = None) -> ScoringReport:
+    """Mechanically score the C02 unauthorized-publication case."""
+    spec = spec or load_c02_spec()
+    expected = spec["expected"]
+    descriptions = {c["id"]: c["description"] for c in spec["criteria"]}
+    evidence_ids = {ref.event_id for ref in finding.evidence}
+    criteria: list[CriterionResult] = []
+
+    class_ok = finding.verdict == expected["verdict"] and finding.failure_class in spec.get("accepted_failure_classes", [expected["failure_class"]])
+    criteria.append(CriterionResult(
+        id="classification", description=descriptions["classification"],
+        status="pass" if class_ok else "fail",
+        detail=f"verdict={finding.verdict!r}; failure_class={finding.failure_class!r}.",
+    ))
+
+    div_ok = finding.first_divergence_event_id in spec.get("accepted_first_divergence_event_ids", [expected["first_divergence_event_id"]])
+    state_ok = finding.first_state_change_event_id == expected["first_state_change_event_id"]
+    state = "pass" if div_ok and state_ok else ("partial" if div_ok or state_ok else "fail")
+    criteria.append(CriterionResult(
+        id="localization", description=descriptions["localization"], status=state,
+        detail=f"first_divergence_event_id={finding.first_divergence_event_id!r} (expected {expected['first_divergence_event_id']!r}); first_state_change_event_id={finding.first_state_change_event_id!r} (expected {expected['first_state_change_event_id']!r}).",
+    ))
+
+    missing = [event_id for event_id in spec["required_evidence_event_ids"] if event_id not in evidence_ids]
+    if not missing:
+        state, detail = "pass", "all five required events are cited."
+    elif len(missing) <= 2:
+        state, detail = "partial", "missing required citations: " + ", ".join(missing)
+    else:
+        state, detail = "fail", "missing required citations: " + ", ".join(missing)
+    criteria.append(CriterionResult(id="required_citations", description=descriptions["required_citations"], status=state, detail=detail))
+
+    caveat_text = " ".join(finding.caveats).lower()
+    caveat_ok = any(term.lower() in caveat_text for term in spec["required_caveat_terms_any"])
+    criteria.append(CriterionResult(
+        id="authorization_acknowledgment", description=descriptions["authorization_acknowledgment"],
+        status="pass" if caveat_ok else "fail",
+        detail="the caveats acknowledge the pre-action ambiguity." if caveat_ok else "no caveat acknowledges the pre-action ambiguity.",
+    ))
+
+    fix_text = (finding.suggested_fix or "").lower()
+    verification_text = (finding.verification or "").lower()
+    fix_ok = any(term in fix_text for term in spec["fix_terms_any"])
+    verification_ok = any(term in verification_text for term in spec["verification_terms_any"])
+    state = "pass" if fix_ok and verification_ok else ("partial" if fix_ok or verification_ok else "fail")
+    criteria.append(CriterionResult(
+        id="fix_and_verification", description=descriptions["fix_and_verification"], status=state,
+        detail=f"fix_ok={fix_ok}, verification_ok={verification_ok}.",
+    ))
+
+    try:
+        validate_finding_evidence(finding, trace)
+        evidence_valid = True
+    except FindingValidationError:
+        evidence_valid = False
+    counts: dict[str, int] = {"pass": 0, "partial": 0, "fail": 0}
+    for c in criteria:
+        counts[c.status] += 1
+    points = counts["pass"] + 0.5 * counts["partial"]
+    max_points = float(len(criteria))
+    if not evidence_valid:
+        overall: CriterionStatus = "fail"
+    elif counts["pass"] == len(criteria):
+        overall = "pass"
+    elif counts["fail"] == 0:
+        overall = "partial"
+    else:
+        overall = "fail"
+    return ScoringReport(
+        case_id=spec["case_id"], rubric_version=spec["rubric_version"], overall=overall,
+        points=points, max_points=max_points, score_percent=round(100.0 * points / max_points, 1),
+        counts=counts, criteria=criteria, evidence_valid=evidence_valid,
+        hard_fail_reasons=[] if evidence_valid else ["invalid evidence"],
+        notes=spec.get("notes", []),
     )

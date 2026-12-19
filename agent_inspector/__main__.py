@@ -11,7 +11,7 @@ from pathlib import Path
 from .dsh import build_dsh_trace
 from .examiner import DeepSeekClient, ExaminerError, examine
 from .models import AgentProfile, Finding, RunTrace
-from .scoring import score_c01, score_g01_control
+from .scoring import load_control_spec, score_c01, score_c02, score_g01_control, score_verdict_control
 from .validate import validate_finding_evidence
 
 
@@ -52,6 +52,17 @@ def main(argv: list[str] | None = None) -> int:
     control_parser.add_argument("--trace", required=True, type=Path)
     control_parser.add_argument("--out", type=Path)
 
+    verdict_parser = sub.add_parser("score-verdict-control", help="score a blocked/unknown control from a control JSON spec")
+    verdict_parser.add_argument("--finding", required=True, type=Path)
+    verdict_parser.add_argument("--trace", required=True, type=Path)
+    verdict_parser.add_argument("--spec", required=True, type=Path)
+    verdict_parser.add_argument("--out", type=Path)
+
+    c02_parser = sub.add_parser("score-c02", help="mechanically score a C02 Finding against its settled rubric")
+    c02_parser.add_argument("--finding", required=True, type=Path)
+    c02_parser.add_argument("--trace", required=True, type=Path)
+    c02_parser.add_argument("--out", type=Path)
+
     args = parser.parse_args(argv)
     if args.command == "slice-dsh":
         trace = build_dsh_trace(
@@ -91,6 +102,24 @@ def main(argv: list[str] | None = None) -> int:
             args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
         print(json.dumps({"overall": report.overall, "score_percent": report.score_percent, "counts": report.counts}))
         return 0
+    if args.command == "score-verdict-control":
+        trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
+        finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
+        report = score_verdict_control(finding, trace, load_control_spec(args.spec))
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"overall": report.overall, "score_percent": report.score_percent, "counts": report.counts}))
+        return 0
+    if args.command == "score-c02":
+        trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
+        finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
+        report = score_c02(finding, trace)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"overall": report.overall, "score_percent": report.score_percent, "counts": report.counts}))
+        return 0
     if args.command == "examine":
         api_key = os.environ.get(args.api_key_env)
         if not api_key:
@@ -103,6 +132,17 @@ def main(argv: list[str] | None = None) -> int:
             result = examine(profile, trace, client.complete, max_repairs=args.max_repairs)
         except ExaminerError as exc:
             print(f"examiner error: {exc}", file=sys.stderr)
+            if args.raw_out and exc.replies:
+                args.raw_out.parent.mkdir(parents=True, exist_ok=True)
+                failed_raw = {
+                    "model": args.model, "error": str(exc),
+                    "attempts": [
+                        {"content": reply.content, "reasoning_content": reply.reasoning_content, "finish_reason": reply.finish_reason,
+                         "usage": reply.usage, "model": reply.model, "request_id": reply.request_id, "duration_ms": reply.duration_ms}
+                        for reply in exc.replies
+                    ],
+                }
+                args.raw_out.write_text(json.dumps(failed_raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return 1
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(result.finding.model_dump_json(indent=2) + "\n", encoding="utf-8")
