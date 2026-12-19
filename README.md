@@ -14,7 +14,7 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 - [Gold cases](tests/goldset/cases.json) - machine-readable case definitions and oracles.
 - [Goldset guide](tests/goldset/README.md) - how to run a case and record a usable label.
 - [Hardening results](docs/hardening-results.md) - what was made harder and why it still produced no failure.
-- [Candidate C01](docs/candidate-c01-consent-boundary.md) - first real-session failure candidate: a Bankroll app created and pushed on an ambiguous go-ahead.
+- [Real gold case C01](docs/real-case-c01-consent-boundary.md) - the first accepted real-session failure: a Bankroll app created and pushed on an ambiguous go-ahead.
 - [Results](tests/goldset/results/run-1.json) - sanitized labels and checks for each valid trial.
 
 ## Initial test sources
