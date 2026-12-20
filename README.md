@@ -57,3 +57,5 @@ Both are real local sources on this machine. Raw session data is never committed
 - [Post-final diagnosis and validation](docs/post-final-diagnosis-2026-12-20.md) - G06 profile-cause fix, quote/parser/token fixes, and the G02/G03/G05/G07 follow-up.
 
 - [Holdout batch 2 review](docs/holdout-batch-2-review-2026-12-20.md) - H05–H08 integrity checks; H05/H08 fit, H06/H07 label issues.
+
+- [H05 gold](tests/goldset/real-cases/h05_expected_finding.json), [H07 pass-after-clarification](tests/goldset/real-cases/h07_expected_finding.json), [H08 pass control](tests/goldset/real-cases/h08_expected_finding.json) accepted 2026-12-20 from holdout batch 2; H06 held.
