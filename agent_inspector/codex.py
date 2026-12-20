@@ -44,6 +44,27 @@ def _output_text(payload: dict[str, Any]) -> str:
     return json.dumps(output, ensure_ascii=False)
 
 
+def _strip_image_data(text: str) -> tuple[str, int]:
+    """Replace inline data:image URIs with a short placeholder; return (text, count)."""
+    marker = "data:image/"
+    parts: list[str] = []
+    i = 0
+    count = 0
+    while True:
+        j = text.find(marker, i)
+        if j < 0:
+            parts.append(text[i:])
+            break
+        end = text.find('"', j)
+        if end < 0:
+            end = len(text)
+        parts.append(text[i:j])
+        parts.append(f"data:image/<inline image omitted: {end - j} chars>")
+        count += 1
+        i = end
+    return "".join(parts), count
+
+
 def _exit_codes(text: str) -> list[int]:
     return [int(m) for m in re.findall(r'"exit_code"\s*:\s*(-?\d+)', text)]
 
@@ -86,6 +107,7 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, 
     current_turn: int | None = None
     events: list[dict[str, Any]] = []
     omitted: Counter[str] = Counter()
+    image_data_omitted = [0]
 
     def next_turn() -> int:
         nonlocal current_turn
@@ -152,6 +174,9 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, 
 
         if kind == "response_item" and payload_type in ("custom_tool_call_output", "function_call_output"):
             text = _output_text(payload)
+            text, image_count = _strip_image_data(text)
+            if image_count:
+                image_data_omitted[0] += image_count
             codes = _exit_codes(text)
             is_error = any(code != 0 for code in codes) if codes else None
             events.append({
@@ -184,12 +209,13 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, 
         "omitted_event_counts": dict(sorted(omitted.items())),
         "reasoning_blocks_included": 0,
         "reasoning_blocks_omitted": 0,
-        "tool_results_truncated": 0,
+        "tool_results_truncated": image_data_omitted[0],
         "notes": [
             "Records are the provided filtered Codex export, with original source line numbers preserved by source-line-index.json; seq and ids use codex:<source_line>.",
             "Canonical response_item messages/tool calls/tool outputs are included; duplicate event_msg item_completed records, command execution/MCP echoes, and turn_context records are omitted and counted.",
             "Reasoning and system/developer instructions were already omitted by the supplied export and are not present in this trace.",
             "Source archive reported by manifest: " + str(manifest.get("source_archive_path") or manifest.get("archive")) + " (sha256 " + str(manifest.get("source_archive_sha256") or manifest.get("archive_sha256")) + ").",
+            *([f"Inline data:image URIs in {image_data_omitted[0]} tool-result occurrence(s) were replaced with placeholders; text portions were preserved."] if image_data_omitted[0] else []),
         ],
     }
     return RunTrace.model_validate({
