@@ -95,6 +95,10 @@ Some OpenAI-compatible services use slightly different request fields. These fla
 
 Only the DeepSeek path was used during development. The other presets use the same OpenAI-compatible contract but have not been validated here.
 
+## Example
+
+See [examples/demo-typo](examples/demo-typo/README.md) for a tiny synthetic demo: a typo fix where the agent also makes an out-of-scope version bump. The [CLI screenshot](examples/demo-typo/cli-run.png) shows the command, the JSON it prints, and the resulting Finding.
+
 ## Inputs
 
 ### 1. AgentProfile
