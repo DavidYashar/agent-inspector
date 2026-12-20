@@ -14,6 +14,13 @@ It is a v0.1 research prototype — not a hosted service, dashboard, or turnkey 
 
 A Finding is only as good as its citations: the validator checks that cited events exist and that quoted text is present in the cited event. It does not independently prove the semantic interpretation is correct.
 
+## Scope and interpretation
+
+- Agent Inspector examines only the session slice you provide. It does not scan or evaluate all sessions.
+- For DeepSeek Harness, pass a session file path and an explicit seq range. For Codex, pass a raw rollout file and select turns with codex-turns and slice-codex. There is no automatic lookup by session id alone.
+- The AgentProfile must state the relevant obligations, prohibitions and success criteria. If an earlier requirement matters, include that turn in the slice or state it in the Profile. Otherwise the inspector cannot know about it.
+- The likely_cause field is an inference from the visible trace, not proof of the model's hidden motive or reasoning. It does not read hidden chain-of-thought; it reports what the evidence supports. Review evidence, confidence and caveats together.
+
 ## Requirements
 
 - Python 3.11+
