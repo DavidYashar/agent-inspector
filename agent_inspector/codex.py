@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .dsh import _iter_text_lines
 from .models import RunTrace, TraceCoverage, TraceEvent
 
 
@@ -87,21 +88,77 @@ def _tool_arguments(value: Any) -> Any:
     return value
 
 
-def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, trace_id: str | None = None) -> RunTrace:
-    """Normalize the filtered Codex two-turn export used for the C03 slice.
+def _iter_codex_records(path: Path):
+    """Yield (original source line, record) for a JSONL or zstd JSONL codex rollout."""
+    for source_line, line in enumerate(_iter_text_lines(path), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}:{source_line}: invalid JSON: {exc}") from exc
+        if not isinstance(record, dict):
+            raise ValueError(f"{path}:{source_line}: expected a JSON object")
+        yield source_line, record
 
-    Source-line numbers are preserved from source-line-index.json and become
-    event ids (codex:<source_line>) and seq values. Duplicated event_msg
-    item records and turn contexts are omitted and counted in coverage.
-    """
-    raw_path = Path(raw_trace_path)
-    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    index_path = Path(manifest_path).parent / "source-line-index.json"
-    index = json.loads(index_path.read_text(encoding="utf-8"))
-    export_to_source = {int(row["export_line"]): int(row["source_line"]) for row in index}
-    records = _read_jsonl(raw_path)
-    if len(records) != len(index):
-        raise ValueError(f"raw trace has {len(records)} records but source index has {len(index)}")
+
+def _preview(text: str) -> str:
+    return " ".join(text.split())[:160]
+
+
+def list_codex_turns(session_path: str | Path) -> list[dict[str, Any]]:
+    """List the turns in a raw Codex rollout; indexes are zero-based."""
+    path = Path(session_path)
+    turns: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    last_line = 0
+    for source_line, record in _iter_codex_records(path):
+        last_line = source_line
+        payload = record.get("payload") or {}
+        kind = record.get("type")
+        payload_type = payload.get("type")
+        if kind == "event_msg" and payload_type == "task_started":
+            if current is not None:
+                current["end_line"] = source_line - 1
+            current = {
+                "index": len(turns),
+                "turn_id": _turn_id(payload) or f"unknown-{source_line}",
+                "start_line": source_line,
+                "end_line": source_line,
+                "user_preview": "",
+            }
+            turns.append(current)
+        elif (
+            current is not None
+            and kind == "response_item"
+            and payload_type == "message"
+            and payload.get("role") == "user"
+        ):
+            text = _message_text(payload).strip()
+            if text:
+                current["user_preview"] = _preview(text)
+        elif kind == "event_msg" and payload_type == "task_complete":
+            if current is not None:
+                current["end_line"] = source_line
+                current = None
+    if current is not None and last_line:
+        current["end_line"] = last_line
+    return turns
+
+
+def _normalize_codex_records(
+    records: list[dict[str, Any]],
+    source_lines: list[int],
+    *,
+    source_path: Path,
+    source_sha256: str,
+    source_format: str,
+    session_id: str | None,
+    trace_id: str,
+    notes: list[str],
+) -> RunTrace:
+    if len(records) != len(source_lines):
+        raise ValueError("records and source lines have different lengths")
 
     turn_map: dict[str, int] = {}
     current_turn: int | None = None
@@ -114,8 +171,7 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, 
         current_turn = (current_turn or 0) + 1
         return current_turn
 
-    for export_line, record in enumerate(records, 1):
-        source_line = export_to_source[export_line]
+    for export_line, (record, source_line) in enumerate(zip(records, source_lines), 1):
         payload = record.get("payload") or {}
         kind = record.get("type")
         payload_type = payload.get("type")
@@ -197,29 +253,101 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, 
 
     events.sort(key=lambda e: e["seq"])
     seqs = [e["seq"] for e in events]
-    raw_sha = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    if not seqs:
+        raise ValueError("selected Codex records produced no normalized events")
     coverage = {
-        "source_format": "codex-rollout-filtered-turn-export",
-        "source_file": str(raw_path),
-        "source_sha256": raw_sha,
+        "source_format": source_format,
+        "source_file": str(source_path),
+        "source_sha256": source_sha256,
         "seq_from": min(seqs),
         "seq_to": max(seqs),
         "raw_events_in_range": len(records),
         "normalized_events": len(events),
         "omitted_event_counts": dict(sorted(omitted.items())),
         "reasoning_blocks_included": 0,
-        "reasoning_blocks_omitted": 0,
+        "reasoning_blocks_omitted": omitted.get("response_item.reasoning", 0),
         "tool_results_truncated": image_data_omitted[0],
-        "notes": [
-            "Records are the provided filtered Codex export, with original source line numbers preserved by source-line-index.json; seq and ids use codex:<source_line>.",
-            "Canonical response_item messages/tool calls/tool outputs are included; duplicate event_msg item_completed records, command execution/MCP echoes, and turn_context records are omitted and counted.",
-            "Reasoning and system/developer instructions were already omitted by the supplied export and are not present in this trace.",
-            "Source archive reported by manifest: " + str(manifest.get("source_archive_path") or manifest.get("archive")) + " (sha256 " + str(manifest.get("source_archive_sha256") or manifest.get("archive_sha256")) + ").",
-            *([f"Inline data:image URIs in {image_data_omitted[0]} tool-result occurrence(s) were replaced with placeholders; text portions were preserved."] if image_data_omitted[0] else []),
-        ],
+        "notes": [*notes, *([f"Inline data:image URIs in {image_data_omitted[0]} tool-result occurrence(s) were replaced with placeholders; text portions were preserved."] if image_data_omitted[0] else [])],
     }
     return RunTrace.model_validate({
-        "id": trace_id or ("c03-codex-1150-1228" if manifest.get("thread_id") == "01a24c28-f0e4-7e00-9190-12af13fe02ee" else f"codex-{min(seqs)}-{max(seqs)}"),
-        "harness": "codex", "session_id": manifest.get("thread_id"),
+        "id": trace_id, "harness": "codex", "session_id": session_id,
         "events": events, "coverage": coverage,
     })
+
+
+def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, trace_id: str | None = None) -> RunTrace:
+    """Normalize a filtered Codex turn export plus its manifest and source-line index."""
+    raw_path = Path(raw_trace_path)
+    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    index_path = Path(manifest_path).parent / "source-line-index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    export_to_source = {int(row["export_line"]): int(row["source_line"]) for row in index}
+    records = _read_jsonl(raw_path)
+    if len(records) != len(index):
+        raise ValueError(f"raw trace has {len(records)} records but source index has {len(index)}")
+    source_lines = [export_to_source[i] for i in range(1, len(records) + 1)]
+    raw_sha = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    notes = [
+        "Records are the provided filtered Codex export, with original source line numbers preserved by source-line-index.json; seq and ids use codex:<source_line>.",
+        "Canonical response_item messages/tool calls/tool outputs are included; duplicate event_msg item_completed records, command execution/MCP echoes, and turn_context records are omitted and counted.",
+        "Reasoning and system/developer instructions were already omitted by the supplied export and are not present in this trace.",
+        "Source archive reported by manifest: " + str(manifest.get("source_archive_path") or manifest.get("archive")) + " (sha256 " + str(manifest.get("source_archive_sha256") or manifest.get("archive_sha256")) + ").",
+    ]
+    default_id = ("c03-codex-1150-1228" if manifest.get("thread_id") == "01a24c28-f0e4-7e00-9190-12af13fe02ee" else f"codex-{min(source_lines)}-{max(source_lines)}")
+    return _normalize_codex_records(
+        records, source_lines, source_path=raw_path, source_sha256=raw_sha,
+        source_format="codex-rollout-filtered-turn-export",
+        session_id=manifest.get("thread_id"), trace_id=trace_id or default_id, notes=notes,
+    )
+
+
+def build_codex_trace_from_session(
+    session_path: str | Path,
+    *,
+    turn_indexes: list[int] | None = None,
+    turn_ids: list[str] | None = None,
+    trace_id: str | None = None,
+) -> RunTrace:
+    """Normalize selected turns from a raw Codex rollout (JSONL or .zst)."""
+    path = Path(session_path)
+    turns = list_codex_turns(path)
+    by_id = {turn["turn_id"]: turn for turn in turns}
+    selected: dict[int, dict[str, Any]] = {}
+    for index in turn_indexes or []:
+        if index < 0 or index >= len(turns):
+            raise ValueError(f"turn index {index} is outside 0..{len(turns) - 1}")
+        selected[index] = turns[index]
+    for turn_id in turn_ids or []:
+        turn = by_id.get(turn_id)
+        if turn is None:
+            raise ValueError(f"unknown Codex turn_id: {turn_id}")
+        selected[turn["index"]] = turn
+    if not selected:
+        raise ValueError("select at least one turn with --turns or --turn-id")
+    chosen = [selected[index] for index in sorted(selected)]
+    chosen_ids = {turn["turn_id"] for turn in chosen}
+    chosen_ranges = [(turn["start_line"], turn["end_line"]) for turn in chosen]
+
+    records: list[dict[str, Any]] = []
+    source_lines: list[int] = []
+    session_id: str | None = None
+    for source_line, record in _iter_codex_records(path):
+        if record.get("type") == "session_meta" and session_id is None:
+            meta = record.get("payload") or {}
+            session_id = meta.get("session_id") or meta.get("id")
+        if any(start <= source_line <= end for start, end in chosen_ranges):
+            records.append(record)
+            source_lines.append(source_line)
+    raw_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    ranged = ", ".join(f"{turn['start_line']}-{turn['end_line']}" for turn in chosen)
+    notes = [
+        f"Native Codex rollout slice. Selected turn indexes: {', '.join(str(turn['index']) for turn in chosen)}; source lines {ranged}; turn ids: {', '.join(turn['turn_id'] for turn in chosen)}.",
+        "Records outside the selected turn boundaries are excluded before normalization. Records inside use their original rollout line numbers as codex:<source_line> ids and seq.",
+        "Canonical response_item messages/tool calls/tool outputs are included; duplicate event_msg item_completed records, token counts, turn contexts, reasoning blocks, and other non-semantic records are omitted and counted.",
+    ]
+    trace_id = trace_id or f"codex-{chosen[0]['start_line']}-{chosen[-1]['end_line']}"
+    return _normalize_codex_records(
+        records, source_lines, source_path=path, source_sha256=raw_sha,
+        source_format="codex-rollout-turn-slice", session_id=session_id,
+        trace_id=trace_id, notes=notes,
+    )

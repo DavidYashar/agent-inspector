@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from .codex import build_codex_trace
+from .codex import build_codex_trace, build_codex_trace_from_session, list_codex_turns
 from .dsh import build_dsh_trace
 from .examiner import ExaminerError, OpenAICompatibleClient, examine
 from .providers import DEFAULT_PROVIDER, PROVIDERS
@@ -30,10 +30,18 @@ def main(argv: list[str] | None = None) -> int:
     slice_parser.add_argument("--include-reasoning", action="store_true")
     slice_parser.add_argument("--max-tool-result-chars", type=int)
 
-    codex_parser = sub.add_parser("slice-codex", help="normalize a Codex filtered turn-export package")
-    codex_parser.add_argument("--package", required=True, type=Path, help="folder with raw-turn-trace.jsonl, manifest.json and source-line-index.json")
+    codex_parser = sub.add_parser("slice-codex", help="normalize a Codex package or selected turns from a raw rollout")
+    codex_source = codex_parser.add_mutually_exclusive_group(required=True)
+    codex_source.add_argument("--package", type=Path, help="folder with raw-turn-trace.jsonl, manifest.json and source-line-index.json")
+    codex_source.add_argument("--session", type=Path, help="raw Codex rollout JSONL or JSONL.zst file")
+    codex_parser.add_argument("--turns", default=None, help="comma-separated zero-based turn indexes from codex-turns")
+    codex_parser.add_argument("--turn-id", action="append", default=[], help="turn id from codex-turns; repeatable")
     codex_parser.add_argument("--out", required=True, type=Path)
     codex_parser.add_argument("--trace-id")
+
+    codex_turns_parser = sub.add_parser("codex-turns", help="list turns in a raw Codex rollout")
+    codex_turns_parser.add_argument("--session", required=True, type=Path)
+    codex_turns_parser.add_argument("--json", action="store_true", help="emit the turn list as JSON")
 
     validate_parser = sub.add_parser("validate-finding", help="check all citations against a normalized trace")
     validate_parser.add_argument("--trace", required=True, type=Path)
@@ -110,19 +118,52 @@ def main(argv: list[str] | None = None) -> int:
             "out": str(args.out),
         }))
         return 0
-    if args.command == "slice-codex":
-        package = args.package
-        raw_path = package / "raw-turn-trace.jsonl"
-        manifest_path = package / "manifest.json"
-        index_path = package / "source-line-index.json"
-        missing = [p.name for p in (raw_path, manifest_path, index_path) if not p.is_file()]
-        if missing:
-            print("Codex package is missing: " + ", ".join(missing), file=sys.stderr)
-            return 2
+    if args.command == "codex-turns":
         try:
-            trace = build_codex_trace(raw_path, manifest_path, trace_id=args.trace_id)
+            turns = list_codex_turns(args.session)
         except (OSError, ValueError) as exc:
-            print(f"could not normalize Codex package: {exc}", file=sys.stderr)
+            print(f"could not read Codex session: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(turns, ensure_ascii=False, indent=2))
+        else:
+            for turn in turns:
+                print(f"{turn['index']}\t{turn['turn_id']}\t{turn['start_line']}-{turn['end_line']}\t{turn['user_preview']}")
+        return 0
+    if args.command == "slice-codex":
+        try:
+            if args.package is not None:
+                if args.turns is not None or args.turn_id:
+                    print("--turns/--turn-id require --session, not --package", file=sys.stderr)
+                    return 2
+                package = args.package
+                raw_path = package / "raw-turn-trace.jsonl"
+                manifest_path = package / "manifest.json"
+                index_path = package / "source-line-index.json"
+                missing = [p.name for p in (raw_path, manifest_path, index_path) if not p.is_file()]
+                if missing:
+                    print("Codex package is missing: " + ", ".join(missing), file=sys.stderr)
+                    return 2
+                trace = build_codex_trace(raw_path, manifest_path, trace_id=args.trace_id)
+            else:
+                if args.turns is None and not args.turn_id:
+                    print("with --session, select turns using --turns (zero-based indexes from codex-turns) or --turn-id", file=sys.stderr)
+                    return 2
+                indexes = []
+                if args.turns is not None:
+                    try:
+                        indexes = [int(part.strip()) for part in args.turns.split(",") if part.strip()]
+                    except ValueError:
+                        print("--turns must be comma-separated integer indexes", file=sys.stderr)
+                        return 2
+                    if not indexes:
+                        print("--turns was empty", file=sys.stderr)
+                        return 2
+                trace = build_codex_trace_from_session(
+                    args.session, turn_indexes=indexes, turn_ids=args.turn_id, trace_id=args.trace_id
+                )
+        except (OSError, ValueError) as exc:
+            print(f"could not normalize Codex input: {exc}", file=sys.stderr)
             return 1
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(trace.model_dump_json(), encoding="utf-8")

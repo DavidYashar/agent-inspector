@@ -16,7 +16,7 @@ DEFAULT_EVENT_PREFIX = "dsh"
 
 
 def _iter_text_lines(path: Path) -> Iterator[str]:
-    if path.name.endswith(".zstd"):
+    if path.name.endswith((".zst", ".zstd")):
         import zstandard as zstd
 
         with path.open("rb") as raw:

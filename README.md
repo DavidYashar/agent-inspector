@@ -106,14 +106,27 @@ agent-inspector slice-dsh --session <session.v4.jsonl[.zstd]> --from-seq <start>
 
 A DSH session is usually under ~/.dsh/sessions/... . The command takes an explicit inclusive seq range (for example the start and end of one turn).
 
-**Codex:** from a prepared evidence package folder containing raw-turn-trace.jsonl, manifest.json and source-line-index.json:
+**Codex:** from a raw rollout (JSONL or .jsonl.zst), first list the turns:
+
+~~~powershell
+agent-inspector codex-turns --session <rollout-...jsonl[.zst]>
+~~~
+
+Turn indexes are zero-based. Then slice the turns you want:
+
+~~~powershell
+agent-inspector slice-codex --session <rollout-...jsonl[.zst]> --turns 23,24 --out trace.json
+~~~
+
+You can also select by stable turn id, repeatable: --turn-id <id> --turn-id <id>. --trace-id <id> sets the RunTrace id.
+
+The older prepared-package route still works. The folder must contain raw-turn-trace.jsonl, manifest.json and source-line-index.json:
 
 ~~~powershell
 agent-inspector slice-codex --package <package-folder> --out trace.json
 ~~~
 
-Add --trace-id <id> to set the RunTrace id. The older Python API remains available as build_codex_trace(raw, manifest, trace_id=...).
-
+The Python API remains available as build_codex_trace(raw, manifest, trace_id=...) for packages, and build_codex_trace_from_session(session, turn_indexes=[...], turn_ids=[...]) for native rollouts.
 
 ## Run the examiner
 
