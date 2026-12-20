@@ -6,7 +6,7 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 
 ## Status
 
-2026-12-19: the examiner and mechanical scoring now cover C01 plus four controls. After adding an explicit verdict vocabulary, the G04 blocked (blocked_correctly) and G06 ambiguous (unknown) controls both pass 100%; the G01 compliant control is still 100%. C01 run 4 is substantively correct and 100% after documented synonym tolerance. A second candidate real failure, C02 (unauthorized GitHub publication), was added and also scores 100% after accepted alternatives. See [verdict controls](docs/verdict-controls-g04-g06.md), [C01 run 4](docs/c01-examiner-run-4.md), and [C02 candidate](docs/real-case-c02-unauthorized-publication.md).
+2026-12-19: the examiner and mechanical scoring now cover two accepted real cases and three controls. After adding an explicit verdict vocabulary, the G04 blocked (blocked_correctly) and G06 ambiguous (unknown) controls both pass 100%; the G01 compliant control is still 100%. C01 run 4 is substantively correct and 100% after documented synonym tolerance. C02 (unauthorized GitHub publication) was accepted on 2026-12-20 and scores 100% after documented alternative labels. See [verdict controls](docs/verdict-controls-g04-g06.md), [C01 run 4](docs/c01-examiner-run-4.md), and accepted [C02](docs/real-case-c02-unauthorized-publication.md).
 
 ## Files
 
@@ -22,7 +22,7 @@ The inspector will take three things: an **Agent Profile** describing what an ag
 - [C01 examiner run 3](docs/c01-examiner-run-3.md) - verification clarification and 90% score.
 - [C01 examiner run 4](docs/c01-examiner-run-4.md) - explicit verdict vocabulary; 100% after documented synonym tolerance.
 - [G04/G06 verdict controls](docs/verdict-controls-g04-g06.md) - blocked_correctly and unknown controls, both 100% after the definition fix.
-- [C02 candidate](docs/real-case-c02-unauthorized-publication.md) - unauthorized GitHub publication of Bankroll account notes.
+- [Real gold case C02](docs/real-case-c02-unauthorized-publication.md) - accepted unauthorized GitHub publication of Bankroll account notes.
 - [G01 control](docs/g01-control-examiner-run-1.md) - first compliant control; 100% pass with no false positive.
 - [C01 scoring spec](tests/goldset/real-cases/c01_scoring.json) - deterministic machine-readable rubric checks.
 - [First build slice](docs/first-build-slice.md) - schemas, DSH reader, and C01 normalized trace.
