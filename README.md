@@ -63,3 +63,5 @@ Both are real local sources on this machine. Raw session data is never committed
 - [Post-diagnosis holdout validation](docs/post-diagnosis-holdout-2026-12-20.md) - H05 3/3 fail, H08 3/3 pass, H07 1/3 pass (reopened); 7/9 verdicts, mean 80%.
 
 - [How to use Agent Inspector today](docs/how-to-use.md) - current CLI workflow and what harness integration does not exist yet.
+
+- [Sensitive-data cleanup](docs/data-sanitization-2026-12-20.md) - C02 wallet/session-path redaction and history rewrite.
