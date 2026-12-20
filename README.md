@@ -45,3 +45,5 @@ Both are real local sources on this machine. Raw session data is never committed
 - Missing coverage is reported as missing. `unknown` is an acceptable answer.
 - Raw session captures stay local and git-ignored. Only reviewed normalized slices are committed; API keys never enter the repository.
 - Start with diagnosis. Blocking, enforcement, and automatic rewriting come later, if at all.
+
+- [Verdict decision hierarchy](docs/verdict-decision-hierarchy.md) - 2026-12-20 prompt change for the unknown-vs-blocked boundary; pending retest.
