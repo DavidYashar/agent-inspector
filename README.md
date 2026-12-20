@@ -47,3 +47,5 @@ Both are real local sources on this machine. Raw session data is never committed
 - Start with diagnosis. Blocking, enforcement, and automatic rewriting come later, if at all.
 
 - [Verdict decision hierarchy](docs/verdict-decision-hierarchy.md) - 2026-12-20 prompt change for the unknown-vs-blocked boundary; pending retest.
+
+- [Verdict boundary validation](docs/verdict-boundary-validation-2026-12-20.md) - after hierarchy + profile cleanup: G04 3/3 blocked, G06 3/3 unknown, C07 1/3 unknown (2 pass) — unresolved.
