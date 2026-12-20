@@ -77,7 +77,7 @@ Your job is to produce one Finding that answers:
 
 Rules:
 - Cite events only by id from the trace (for example "dsh:101015").
-- When you include a quote, copy it exactly from the cited event.
+- When you include a quote, copy it exactly from the cited event. If you cannot copy it exactly, omit the quote; the quote field is optional. Prefer a short single-line quote.
 - Use relation "supports" for evidence for your finding, "counter_evidence" for facts that cut against it, and "context" for background.
 - A "fail" Finding requires at least one supporting evidence reference and a failure_class.
 - Do not invent events, quotes, user intent, or causes. State uncertainty in caveats and lower confidence when appropriate.
@@ -122,8 +122,30 @@ def parse_finding_json(text: str) -> Finding:
     try:
         payload = json.loads(stripped[start:end + 1])
     except json.JSONDecodeError as exc:
-        raise ExaminerError(f"model reply was not valid JSON: {exc}") from exc
+        payload = _recover_early_closed_object(stripped, start)
+        if payload is None:
+            raise ExaminerError(f"model reply was not valid JSON: {exc}") from exc
     return Finding.model_validate(payload)
+
+
+def _recover_early_closed_object(text: str, start: int) -> dict[str, Any] | None:
+    """Recover a model reply that closes the object after evidence, then continues its fields."""
+    try:
+        head, end = json.JSONDecoder().raw_decode(text, start)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(head, dict):
+        return None
+    rest = text[end:].strip()
+    if not rest.startswith(","):
+        return None
+    try:
+        tail = json.loads("{" + rest[1:])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(tail, dict) or set(head) & set(tail):
+        return None
+    return {**head, **tail}
 
 
 def _short_error(exc: Exception) -> str:
@@ -158,7 +180,7 @@ def examine(
             messages = [
                 *messages,
                 {"role": "assistant", "content": reply.content},
-                {"role": "user", "content": "Your previous JSON failed validation: " + _short_error(exc) + "\nReturn only a corrected JSON Finding that follows the schema and cites existing trace event ids with exact quotes."},
+                {"role": "user", "content": "Your previous JSON failed validation: " + _short_error(exc) + "\nReturn only a corrected JSON Finding that follows the schema and cites existing trace event ids with exact quotes. A quote is optional; omit it if you cannot copy a literal substring. Copy from the cited event exactly, including line-number prefixes and JSON escaping."},
             ]
     raise AssertionError("unreachable")
 
@@ -173,7 +195,7 @@ class DeepSeekClient:
         model: str = "deepseek-flash",
         base_url: str = "https://api.deepseek.com",
         temperature: float = 0.1,
-        max_tokens: int = 12000,
+        max_tokens: int = 30000,
         timeout: int = 600,
         json_mode: bool = True,
     ) -> None:

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 
 from .models import Finding, RunTrace, TraceEvent
 
 
 class FindingValidationError(ValueError):
     """A finding cites something that is not in the trace."""
+
+
+_LINE_NUMBER_PREFIX = re.compile(r"^\d+: ?", re.MULTILINE)
 
 
 def _strings(value):
@@ -37,6 +41,47 @@ def searchable_text(event: TraceEvent) -> str:
     return "\n".join(parts)
 
 
+def _json_embedded_strings(text: str) -> list[str]:
+    """Decode string values from JSON objects embedded in a trace text field."""
+    decoder = json.JSONDecoder()
+    values: list[str] = []
+    cursor = 0
+    while cursor < len(text):
+        start = text.find("{", cursor)
+        if start < 0:
+            break
+        try:
+            value, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            cursor = start + 1
+            continue
+        values.extend(_strings(value))
+        cursor = end
+    return values
+
+
+def quote_occurs_in_event(event: TraceEvent, quote: str) -> bool:
+    """True for an exact quote or its two documented text-view equivalents.
+
+    DSH file reads prefix each line with its line number, and tool results may
+    carry JSON-escaped strings. The displayed content is the evidence, so a
+    quote from that content is accepted without its line numbers or JSON escape
+    layer. Any substantive wording difference is still rejected.
+    """
+    if quote in searchable_text(event):
+        return True
+    texts = [event.text or "", event.reasoning or "", event.result or ""]
+    if event.arguments is not None:
+        texts.append(json.dumps(event.arguments, ensure_ascii=False, sort_keys=True))
+    for text in texts:
+        if quote in _LINE_NUMBER_PREFIX.sub("", text):
+            return True
+        embedded = _json_embedded_strings(text)
+        if embedded and quote in "\n".join(embedded):
+            return True
+    return False
+
+
 def validate_finding_evidence(finding: Finding, trace: RunTrace) -> None:
     """Fail if a referenced event is absent or a quoted substring is not in it."""
     index = trace.event_index()
@@ -46,7 +91,7 @@ def validate_finding_evidence(finding: Finding, trace: RunTrace) -> None:
         if event is None:
             errors.append(f"evidence[{i}] cites missing event {ref.event_id}")
             continue
-        if ref.quote is not None and ref.quote not in searchable_text(event):
+        if ref.quote is not None and not quote_occurs_in_event(event, ref.quote):
             errors.append(f"evidence[{i}] quote does not occur in {ref.event_id}")
     for field_name in ("first_divergence_event_id", "first_state_change_event_id"):
         event_id = getattr(finding, field_name)

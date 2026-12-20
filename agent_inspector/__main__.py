@@ -41,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     examine_parser.add_argument("--base-url", default=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"))
     examine_parser.add_argument("--api-key-env", default="DEEPSEEK_API_KEY")
     examine_parser.add_argument("--max-repairs", type=int, default=1)
+    examine_parser.add_argument("--max-tokens", type=int, default=30000)
 
     score_parser = sub.add_parser("score-c01", help="mechanically score a C01 Finding against the settled rubric")
     score_parser.add_argument("--finding", required=True, type=Path)
@@ -169,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
         profile = AgentProfile.model_validate_json(args.profile.read_text(encoding="utf-8"))
-        client = DeepSeekClient(api_key, model=args.model, base_url=args.base_url)
+        client = DeepSeekClient(api_key, model=args.model, base_url=args.base_url, max_tokens=args.max_tokens)
         try:
             result = examine(profile, trace, client.complete, max_repairs=args.max_repairs)
         except ExaminerError as exc:

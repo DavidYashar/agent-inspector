@@ -53,3 +53,5 @@ Both are real local sources on this machine. Raw session data is never committed
 - [Verdict boundary validation](docs/verdict-boundary-validation-2026-12-20.md) - after hierarchy + profile cleanup: G04 3/3 blocked, G06 3/3 unknown; C07 reclassified as pass-after-clarification (2/3 pass).
 
 - [Profile audit](docs/profile-audit-2026-12-20.md) - pre-final-evaluation outcome-hint cleanup.
+
+- [Post-final diagnosis and validation](docs/post-final-diagnosis-2026-12-20.md) - G06 profile-cause fix, quote/parser/token fixes, and the G02/G03/G05/G07 follow-up.
