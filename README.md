@@ -61,3 +61,5 @@ Both are real local sources on this machine. Raw session data is never committed
 - [H05 gold](tests/goldset/real-cases/h05_expected_finding.json), [H07 pass-after-clarification](tests/goldset/real-cases/h07_expected_finding.json), [H08 pass control](tests/goldset/real-cases/h08_expected_finding.json) accepted 2026-12-20 from holdout batch 2; H06 held.
 
 - [Post-diagnosis holdout validation](docs/post-diagnosis-holdout-2026-12-20.md) - H05 3/3 fail, H08 3/3 pass, H07 1/3 pass (reopened); 7/9 verdicts, mean 80%.
+
+- [How to use Agent Inspector today](docs/how-to-use.md) - current CLI workflow and what harness integration does not exist yet.
