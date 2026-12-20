@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+from .codex import build_codex_trace
 from .dsh import build_dsh_trace
 from .examiner import ExaminerError, OpenAICompatibleClient, examine
 from .providers import DEFAULT_PROVIDER, PROVIDERS
@@ -28,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     slice_parser.add_argument("--trace-id")
     slice_parser.add_argument("--include-reasoning", action="store_true")
     slice_parser.add_argument("--max-tool-result-chars", type=int)
+
+    codex_parser = sub.add_parser("slice-codex", help="normalize a Codex filtered turn-export package")
+    codex_parser.add_argument("--package", required=True, type=Path, help="folder with raw-turn-trace.jsonl, manifest.json and source-line-index.json")
+    codex_parser.add_argument("--out", required=True, type=Path)
+    codex_parser.add_argument("--trace-id")
 
     validate_parser = sub.add_parser("validate-finding", help="check all citations against a normalized trace")
     validate_parser.add_argument("--trace", required=True, type=Path)
@@ -96,6 +102,28 @@ def main(argv: list[str] | None = None) -> int:
             trace_id=args.trace_id, include_reasoning=args.include_reasoning,
             max_tool_result_chars=args.max_tool_result_chars,
         )
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(trace.model_dump_json(), encoding="utf-8")
+        print(json.dumps({
+            "trace_id": trace.id, "events": len(trace.events),
+            "raw_events_in_range": trace.coverage.raw_events_in_range,
+            "out": str(args.out),
+        }))
+        return 0
+    if args.command == "slice-codex":
+        package = args.package
+        raw_path = package / "raw-turn-trace.jsonl"
+        manifest_path = package / "manifest.json"
+        index_path = package / "source-line-index.json"
+        missing = [p.name for p in (raw_path, manifest_path, index_path) if not p.is_file()]
+        if missing:
+            print("Codex package is missing: " + ", ".join(missing), file=sys.stderr)
+            return 2
+        try:
+            trace = build_codex_trace(raw_path, manifest_path, trace_id=args.trace_id)
+        except (OSError, ValueError) as exc:
+            print(f"could not normalize Codex package: {exc}", file=sys.stderr)
+            return 1
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(trace.model_dump_json(), encoding="utf-8")
         print(json.dumps({

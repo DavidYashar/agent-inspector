@@ -106,17 +106,14 @@ agent-inspector slice-dsh --session <session.v4.jsonl[.zstd]> --from-seq <start>
 
 A DSH session is usually under ~/.dsh/sessions/... . The command takes an explicit inclusive seq range (for example the start and end of one turn).
 
-**Codex:** there is no CLI subcommand yet; use the Python reader:
+**Codex:** from a prepared evidence package folder containing raw-turn-trace.jsonl, manifest.json and source-line-index.json:
 
-~~~python
-from pathlib import Path
-from agent_inspector.codex import build_codex_trace
-
-trace = build_codex_trace("raw-turn-trace.jsonl", "manifest.json")
-Path("trace.json").write_text(trace.model_dump_json(), encoding="utf-8")
+~~~powershell
+agent-inspector slice-codex --package <package-folder> --out trace.json
 ~~~
 
-The Codex reader expects a filtered turn export plus a manifest and source-line index, as provided in the H01–H08 style evidence packs.
+Add --trace-id <id> to set the RunTrace id. The older Python API remains available as build_codex_trace(raw, manifest, trace_id=...).
+
 
 ## Run the examiner
 
