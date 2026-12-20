@@ -13,6 +13,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from .models import AgentProfile, Finding, RunTrace
+from .providers import chat_completions_url
 from .validate import FindingValidationError, validate_finding_evidence
 
 
@@ -185,64 +186,88 @@ def examine(
     raise AssertionError("unreachable")
 
 
-class DeepSeekClient:
-    """Minimal urllib client for the DeepSeek Chat Completions API."""
+class OpenAICompatibleClient:
+    """Minimal urllib client for OpenAI-compatible Chat Completions APIs."""
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None,
         *,
         model: str = "deepseek-flash",
         base_url: str = "https://api.deepseek.com",
+        provider: str = "DeepSeek",
         temperature: float = 0.1,
         max_tokens: int = 30000,
         timeout: int = 600,
         json_mode: bool = True,
+        max_tokens_field: str = "max_tokens",
+        send_temperature: bool = True,
+        api_key_header: str = "Authorization",
+        api_key_prefix: str = "Bearer ",
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
-        if not api_key:
-            raise ValueError("api_key is required")
-        self._api_key = api_key
+        self._api_key = api_key or ""
+        self.provider = provider
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.json_mode = json_mode
+        self.max_tokens_field = max_tokens_field
+        self.send_temperature = send_temperature
+        self.api_key_header = api_key_header
+        self.api_key_prefix = api_key_prefix
+        self.extra_headers = dict(extra_headers or {})
 
-    def complete(self, messages: list[dict[str, str]]) -> ModelReply:
-        body: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
-            "stream": False,
-        }
-        if self.json_mode:
+    def _request(self, messages: list[dict[str, str]], json_mode: bool) -> dict[str, Any]:
+        body: dict[str, Any] = {"model": self.model, "messages": messages, "stream": False}
+        if self.send_temperature:
+            body["temperature"] = self.temperature
+        body[self.max_tokens_field] = self.max_tokens
+        if json_mode:
             body["response_format"] = {"type": "json_object"}
+        headers = {"Content-Type": "application/json", **self.extra_headers}
+        if self._api_key:
+            headers[self.api_key_header] = self.api_key_prefix + self._api_key
         request = urllib.request.Request(
-            self.base_url + "/chat/completions",
+            chat_completions_url(self.base_url),
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Authorization": "Bearer " + self._api_key, "Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
+        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def complete(self, messages: list[dict[str, str]]) -> ModelReply:
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                data = json.loads(response.read().decode("utf-8"))
+            data = self._request(messages, self.json_mode)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:2000]
-            raise ExaminerError(f"DeepSeek HTTP {exc.code}: {detail}") from exc
+            lowered = detail.lower()
+            if self.json_mode and exc.code in (400, 422) and ("response_format" in lowered or "json_object" in lowered):
+                try:
+                    data = self._request(messages, False)
+                except urllib.error.HTTPError as retry_exc:
+                    retry_detail = retry_exc.read().decode("utf-8", errors="replace")[:2000]
+                    raise ExaminerError(f"{self.provider} HTTP {retry_exc.code}: {retry_detail}") from retry_exc
+                except urllib.error.URLError as retry_exc:
+                    raise ExaminerError(f"{self.provider} request failed: {retry_exc}") from retry_exc
+                self.json_mode = False
+            else:
+                raise ExaminerError(f"{self.provider} HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
-            raise ExaminerError(f"DeepSeek request failed: {exc}") from exc
+            raise ExaminerError(f"{self.provider} request failed: {exc}") from exc
         duration_ms = int((time.monotonic() - started) * 1000)
         choices = data.get("choices") or []
         if not choices:
-            raise ExaminerError("DeepSeek response had no choices: " + json.dumps(data, ensure_ascii=False)[:1000])
+            raise ExaminerError(f"{self.provider} response had no choices: " + json.dumps(data, ensure_ascii=False)[:1000])
         choice = choices[0]
         message = choice.get("message") or {}
         content = message.get("content")
         if not isinstance(content, str):
-            raise ExaminerError("DeepSeek response message content was not a string")
+            raise ExaminerError(f"{self.provider} response message content was not a string")
         usage = data.get("usage") or {}
         return ModelReply(
             content=content,
@@ -253,3 +278,6 @@ class DeepSeekClient:
             request_id=data.get("id"),
             duration_ms=duration_ms,
         )
+
+# Backward-compatible name for the pre-provider client.
+DeepSeekClient = OpenAICompatibleClient

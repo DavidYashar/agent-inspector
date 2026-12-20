@@ -2,7 +2,7 @@
 
 Agent Inspector is a local, harness-agnostic postmortem tool for AI-agent runs. Given an **AgentProfile** describing the task contract and a normalized **RunTrace** of what the agent actually saw and did, it produces a structured, evidence-backed **Finding**.
 
-It is a v0.1 research prototype — not a hosted service, dashboard, or turnkey harness plugin. It does not automatically capture sessions. It reads explicit inputs and calls a DeepSeek-compatible chat-completions API to produce its analysis.
+It is a v0.1 research prototype — not a hosted service, dashboard, or turnkey harness plugin. It does not automatically capture sessions. It reads explicit inputs and calls an OpenAI-compatible chat-completions API to produce its analysis.
 
 ## What it does
 
@@ -18,7 +18,7 @@ A Finding is only as good as its citations: the validator checks that cited even
 
 - Python 3.11+
 - Windows, macOS or Linux
-- A DeepSeek API key for the examiner step (only deepseek-flash has been tested)
+- An API key for an OpenAI-compatible provider (DeepSeek is the default; OpenAI, OpenRouter, Groq, Together, Fireworks and local Ollama are built-in presets)
 
 ## Install
 
@@ -33,13 +33,60 @@ agent-inspector --help
 
 With the venv active, you can also use python -m agent_inspector --help.
 
-## Configure
+## Choose a provider
+
+The examiner speaks the OpenAI Chat Completions protocol. Choose a preset with --provider; each preset sets its own endpoint and API-key environment variable:
+
+| provider | API key env | default endpoint | default model |
+|---|---|---|---|
+| deepseek | DEEPSEEK_API_KEY | https://api.deepseek.com | deepseek-flash |
+| openai | OPENAI_API_KEY | https://api.openai.com/v1 | set --model |
+| openrouter | OPENROUTER_API_KEY | https://openrouter.ai/api/v1 | set --model |
+| groq | GROQ_API_KEY | https://api.groq.com/openai/v1 | set --model |
+| together | TOGETHER_API_KEY | https://api.together.xyz/v1 | set --model |
+| fireworks | FIREWORKS_API_KEY | https://api.fireworks.ai/inference/v1 | set --model |
+| ollama | none required | http://localhost:11434/v1 | set --model |
+| custom | OPENAI_API_KEY by default | set --base-url | set --model |
+
+DeepSeek is the default provider, so the original invocation still works:
 
 ~~~powershell
 $env:DEEPSEEK_API_KEY = "<your-key>"
+agent-inspector examine --provider deepseek --model deepseek-flash --profile profile.json --trace trace.json --out finding.json --raw-out raw.json
 ~~~
 
-The key is read from the environment — never write it into a file or commit it. --base-url and --api-key-env can point the scorer at another compatible endpoint, but only deepseek-flash has been tested.
+OpenAI:
+
+~~~powershell
+$env:OPENAI_API_KEY = "<your-key>"
+agent-inspector examine --provider openai --model gpt-4.1-mini --profile profile.json --trace trace.json --out finding.json --raw-out raw.json
+~~~
+
+Any OpenAI-compatible endpoint:
+
+~~~powershell
+$env:MY_API_KEY = "<your-key>"
+agent-inspector examine --provider custom --base-url https://example.com/v1 --model <model-id> --api-key-env MY_API_KEY --profile profile.json --trace trace.json --out finding.json
+~~~
+
+Ollama (no key required):
+
+~~~powershell
+agent-inspector examine --provider ollama --model llama3.1 --profile profile.json --trace trace.json --out finding.json
+~~~
+
+--base-url may be a base URL (for example https://api.openai.com/v1; /chat/completions is appended) or the full /chat/completions URL. --api-key-env chooses which environment variable holds the key. The key is never written to output; only the provider name and base URL are recorded in raw.json.
+
+Some OpenAI-compatible services use slightly different request fields. These flags cover the common differences:
+
+- --max-tokens-field max_completion_tokens — use this field instead of max_tokens
+- --omit-temperature — do not send temperature
+- --no-json-mode — do not send response_format: {type: json_object}; the JSON parser and repair loop still work
+- --api-key-header api-key --api-key-prefix "" — use a raw key in an alternate header (for example Azure)
+- --header NAME:VALUE — add an extra HTTP header; repeatable
+- --timeout, --temperature, --max-tokens, --max-repairs
+
+Only the DeepSeek path was used during development. The other presets use the same OpenAI-compatible contract but have not been validated here.
 
 ## Inputs
 
@@ -77,7 +124,7 @@ The Codex reader expects a filtered turn export plus a manifest and source-line 
 agent-inspector examine --profile profile.json --trace trace.json --out finding.json --raw-out raw.json --model deepseek-flash
 ~~~
 
-Defaults: temperature 0.1, one repair, max_tokens 30000. Use --max-repairs, --max-tokens, --base-url or --model to change them.
+Defaults: temperature 0.1, one repair, max_tokens 30000, and the DeepSeek provider. --provider, --model, --base-url, --api-key-env, --max-tokens-field, --omit-temperature, --no-json-mode, --api-key-header, --api-key-prefix and --header control the request; see --help.
 
 Validate a Finding without calling a model:
 
@@ -95,7 +142,7 @@ raw.json contains the examiner’s raw model replies and usage data so the outpu
 
 - This public repository contains **no evaluation datasets, case traces or test suite** — those were removed because they contained session data from private conversations.
 - DSH and Codex session logs contain private prompts, paths and tool output. Keep raw sessions local, review or redact them before sharing, and never put API keys in the repository.
-- The examiner sends the profile and trace to the configured API endpoint. With the default configuration that is the DeepSeek API.
+- The examiner sends the profile and trace to the configured API endpoint. With the default configuration that is the DeepSeek API; choosing another provider sends the same data to that provider.
 - It is not a DSH tool, Codex extension, MCP server or ChatGPT integration. For now it is a local CLI.
 - Verdicts depend on model behavior and on how the AgentProfile is written. Treat Findings as reviewable diagnostic leads, not proof.
 

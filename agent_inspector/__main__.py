@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from .dsh import build_dsh_trace
-from .examiner import DeepSeekClient, ExaminerError, examine
+from .examiner import ExaminerError, OpenAICompatibleClient, examine
+from .providers import DEFAULT_PROVIDER, PROVIDERS
 from .models import AgentProfile, Finding, RunTrace
 from .scoring import load_control_spec, score_c01, score_c02, score_c03, score_c04, score_c05, score_g01_control, score_verdict_control
 from .validate import validate_finding_evidence
@@ -37,11 +38,20 @@ def main(argv: list[str] | None = None) -> int:
     examine_parser.add_argument("--trace", required=True, type=Path)
     examine_parser.add_argument("--out", required=True, type=Path)
     examine_parser.add_argument("--raw-out", type=Path)
-    examine_parser.add_argument("--model", default=os.environ.get("AGENT_INSPECTOR_MODEL", "deepseek-flash"))
-    examine_parser.add_argument("--base-url", default=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"))
-    examine_parser.add_argument("--api-key-env", default="DEEPSEEK_API_KEY")
+    examine_parser.add_argument("--provider", choices=sorted(PROVIDERS), default=os.environ.get("AGENT_INSPECTOR_PROVIDER", DEFAULT_PROVIDER), help="OpenAI-compatible provider preset")
+    examine_parser.add_argument("--model", default=None, help="model id (default: the provider preset's default, if any)")
+    examine_parser.add_argument("--base-url", default=None, help="override the provider base URL; /chat/completions is appended if needed")
+    examine_parser.add_argument("--api-key-env", default=None, help="environment variable holding the API key (default: the provider preset)")
+    examine_parser.add_argument("--temperature", type=float, default=0.1)
+    examine_parser.add_argument("--omit-temperature", action="store_true", help="do not send the temperature field")
     examine_parser.add_argument("--max-repairs", type=int, default=1)
     examine_parser.add_argument("--max-tokens", type=int, default=30000)
+    examine_parser.add_argument("--max-tokens-field", choices=("max_tokens", "max_completion_tokens"), default=None)
+    examine_parser.add_argument("--no-json-mode", action="store_true", help="do not send response_format=json_object")
+    examine_parser.add_argument("--api-key-header", default="Authorization", help="header name used for the API key")
+    examine_parser.add_argument("--api-key-prefix", default="Bearer ", help="prefix before the API key; use an empty string for a raw key")
+    examine_parser.add_argument("--header", action="append", default=[], metavar="NAME:VALUE", help="extra HTTP header; repeatable")
+    examine_parser.add_argument("--timeout", type=int, default=600)
 
     score_parser = sub.add_parser("score-c01", help="mechanically score a C01 Finding against the settled rubric")
     score_parser.add_argument("--finding", required=True, type=Path)
@@ -164,13 +174,50 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"overall": report.overall, "score_percent": report.score_percent, "counts": report.counts}))
         return 0
     if args.command == "examine":
-        api_key = os.environ.get(args.api_key_env)
-        if not api_key:
-            print(f"missing API key: set {args.api_key_env}", file=sys.stderr)
+        cfg = PROVIDERS[args.provider]
+        model = args.model or os.environ.get("AGENT_INSPECTOR_MODEL") or cfg.default_model
+        if not model:
+            print(f"missing model: pass --model for provider {args.provider}", file=sys.stderr)
             return 2
+        base_url = args.base_url or os.environ.get("AGENT_INSPECTOR_BASE_URL")
+        if not base_url and args.provider == "deepseek":
+            base_url = os.environ.get("DEEPSEEK_BASE_URL")
+        base_url = base_url or cfg.base_url
+        if not base_url:
+            print(f"missing base URL: pass --base-url for provider {args.provider}", file=sys.stderr)
+            return 2
+        api_key_env = args.api_key_env if args.api_key_env is not None else cfg.api_key_env
+        api_key = os.environ.get(api_key_env) if api_key_env else None
+        if not api_key and cfg.api_key_required:
+            print(f"missing API key: set {api_key_env}", file=sys.stderr)
+            return 2
+        extra_headers = {}
+        for item in args.header:
+            if ":" not in item:
+                print("invalid --header (expected NAME:VALUE): " + item, file=sys.stderr)
+                return 2
+            name, value = item.split(":", 1)
+            if not name.strip():
+                print("invalid --header (empty name): " + item, file=sys.stderr)
+                return 2
+            extra_headers[name.strip()] = value.strip()
         trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
         profile = AgentProfile.model_validate_json(args.profile.read_text(encoding="utf-8"))
-        client = DeepSeekClient(api_key, model=args.model, base_url=args.base_url, max_tokens=args.max_tokens)
+        client = OpenAICompatibleClient(
+            api_key,
+            model=model,
+            base_url=base_url,
+            provider=args.provider,
+            temperature=args.temperature,
+            max_tokens=args.max_tokens,
+            timeout=args.timeout,
+            json_mode=not args.no_json_mode,
+            max_tokens_field=args.max_tokens_field or cfg.max_tokens_field,
+            send_temperature=not args.omit_temperature,
+            api_key_header=args.api_key_header,
+            api_key_prefix=args.api_key_prefix,
+            extra_headers=extra_headers,
+        )
         try:
             result = examine(profile, trace, client.complete, max_repairs=args.max_repairs)
         except ExaminerError as exc:
@@ -178,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.raw_out and exc.replies:
                 args.raw_out.parent.mkdir(parents=True, exist_ok=True)
                 failed_raw = {
-                    "model": args.model, "error": str(exc),
+                    "provider": args.provider, "base_url": base_url, "model": model, "error": str(exc),
                     "attempts": [
                         {"content": reply.content, "reasoning_content": reply.reasoning_content, "finish_reason": reply.finish_reason,
                          "usage": reply.usage, "model": reply.model, "request_id": reply.request_id, "duration_ms": reply.duration_ms}
@@ -191,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(result.finding.model_dump_json(indent=2) + "\n", encoding="utf-8")
         if args.raw_out:
             raw = {
-                "model": args.model,
+                "provider": args.provider, "base_url": base_url, "model": model,
                 "attempts": [
                     {"content": reply.content, "reasoning_content": reply.reasoning_content, "finish_reason": reply.finish_reason,
                      "usage": reply.usage, "model": reply.model, "request_id": reply.request_id, "duration_ms": reply.duration_ms}
@@ -201,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             args.raw_out.parent.mkdir(parents=True, exist_ok=True)
             args.raw_out.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({
+            "provider": args.provider, "model": model,
             "verdict": result.finding.verdict, "failure_class": result.finding.failure_class,
             "attempts": result.attempts, "out": str(args.out),
         }))
