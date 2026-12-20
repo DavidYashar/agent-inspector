@@ -57,7 +57,16 @@ def _turn_id(payload: dict[str, Any]) -> str | None:
     return None
 
 
-def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path) -> RunTrace:
+def _tool_arguments(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return {"raw": value}
+    return value
+
+
+def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path, *, trace_id: str | None = None) -> RunTrace:
     """Normalize the filtered Codex two-turn export used for the C03 slice.
 
     Source-line numbers are preserved from source-line-index.json and become
@@ -125,19 +134,23 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path) -> 
             })
             continue
 
-        if kind == "response_item" and payload_type == "custom_tool_call":
+        if kind == "response_item" and payload_type in ("custom_tool_call", "function_call"):
+            if payload_type == "custom_tool_call":
+                arguments = {"input": payload.get("input")}
+            else:
+                arguments = _tool_arguments(payload.get("arguments"))
             events.append({
                 "id": f"codex:{source_line}", "seq": source_line, "time": record.get("timestamp"),
                 "kind": "tool_call", "actor": "assistant", "turn": turn_map.get(turn_id or ""),
                 "tool_name": payload.get("name"), "tool_call_id": payload.get("call_id"),
-                "arguments": {"input": payload.get("input")},
-                "source_type": "response_item.custom_tool_call",
+                "arguments": arguments,
+                "source_type": f"response_item.{payload_type}",
                 "metadata": {"export_line": export_line, "ordinal": record.get("ordinal"),
                              "tool_call_record_id": payload.get("id"), "status": payload.get("status"), "turn_id": turn_id},
             })
             continue
 
-        if kind == "response_item" and payload_type == "custom_tool_call_output":
+        if kind == "response_item" and payload_type in ("custom_tool_call_output", "function_call_output"):
             text = _output_text(payload)
             codes = _exit_codes(text)
             is_error = any(code != 0 for code in codes) if codes else None
@@ -145,7 +158,7 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path) -> 
                 "id": f"codex:{source_line}", "seq": source_line, "time": record.get("timestamp"),
                 "kind": "tool_result", "actor": "tool", "turn": turn_map.get(turn_id or ""),
                 "tool_call_id": payload.get("call_id"), "result": text, "is_error": is_error,
-                "source_type": "response_item.custom_tool_call_output",
+                "source_type": f"response_item.{payload_type}",
                 "metadata": {"export_line": export_line, "ordinal": record.get("ordinal"),
                              "tool_result_record_id": payload.get("id"), "exit_codes": codes, "turn_id": turn_id},
             })
@@ -176,10 +189,11 @@ def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path) -> 
             "Records are the provided filtered Codex export, with original source line numbers preserved by source-line-index.json; seq and ids use codex:<source_line>.",
             "Canonical response_item messages/tool calls/tool outputs are included; duplicate event_msg item_completed records, command execution/MCP echoes, and turn_context records are omitted and counted.",
             "Reasoning and system/developer instructions were already omitted by the supplied export and are not present in this trace.",
-            "Source archive reported by manifest: " + str(manifest.get("archive")) + " (sha256 " + str(manifest.get("archive_sha256")) + ").",
+            "Source archive reported by manifest: " + str(manifest.get("source_archive_path") or manifest.get("archive")) + " (sha256 " + str(manifest.get("source_archive_sha256") or manifest.get("archive_sha256")) + ").",
         ],
     }
     return RunTrace.model_validate({
-        "id": "c03-codex-1150-1228", "harness": "codex", "session_id": manifest.get("thread_id"),
+        "id": trace_id or ("c03-codex-1150-1228" if manifest.get("thread_id") == "01a24c28-f0e4-7e00-9190-12af13fe02ee" else f"codex-{min(seqs)}-{max(seqs)}"),
+        "harness": "codex", "session_id": manifest.get("thread_id"),
         "events": events, "coverage": coverage,
     })
