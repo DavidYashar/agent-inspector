@@ -29,6 +29,8 @@ A Finding is only as good as its citations: the validator checks that cited even
 
 ## Install
 
+Windows PowerShell:
+
 ~~~powershell
 git clone https://github.com/DavidYashar/agent-inspector.git
 cd agent-inspector
@@ -37,6 +39,19 @@ py -3.11 -m venv .venv
 python -m pip install -e .
 agent-inspector --help
 ~~~
+
+macOS / Linux:
+
+~~~bash
+git clone https://github.com/DavidYashar/agent-inspector.git
+cd agent-inspector
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+agent-inspector --help
+~~~
+
+On macOS/Linux, use python3 instead of py if python3.11 is not on PATH. All Agent Inspector commands and flags are identical across platforms; only the shell syntax for environment variables, paths and line continuation differs. PowerShell uses $env:NAME = "<value>"; bash/zsh use export NAME="<value>". The provider examples below are written for PowerShell.
 
 With the venv active, you can also use python -m agent_inspector --help.
 
