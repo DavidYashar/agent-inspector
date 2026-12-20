@@ -1,0 +1,185 @@
+"""First Codex rollout export reader: normalized transcript slice -> RunTrace."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from .models import RunTrace, TraceCoverage, TraceEvent
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _message_text(payload: dict[str, Any]) -> str:
+    content = payload.get("content") or []
+    parts: list[str] = []
+    for item in content:
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+        elif isinstance(item, str):
+            parts.append(item)
+    return "\n".join(parts)
+
+
+def _output_text(payload: dict[str, Any]) -> str:
+    output = payload.get("output")
+    if isinstance(output, str):
+        return output
+    if isinstance(output, list):
+        parts: list[str] = []
+        for item in output:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+            else:
+                parts.append(json.dumps(item, ensure_ascii=False))
+        return "\n".join(parts)
+    return json.dumps(output, ensure_ascii=False)
+
+
+def _exit_codes(text: str) -> list[int]:
+    return [int(m) for m in re.findall(r'"exit_code"\s*:\s*(-?\d+)', text)]
+
+
+def _turn_id(payload: dict[str, Any]) -> str | None:
+    if isinstance(payload.get("turn_id"), str):
+        return payload["turn_id"]
+    meta = payload.get("internal_chat_message_metadata_passthrough")
+    if isinstance(meta, dict) and isinstance(meta.get("turn_id"), str):
+        return meta["turn_id"]
+    return None
+
+
+def build_codex_trace(raw_trace_path: str | Path, manifest_path: str | Path) -> RunTrace:
+    """Normalize the filtered Codex two-turn export used for the C03 slice.
+
+    Source-line numbers are preserved from source-line-index.json and become
+    event ids (codex:<source_line>) and seq values. Duplicated event_msg
+    item records and turn contexts are omitted and counted in coverage.
+    """
+    raw_path = Path(raw_trace_path)
+    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    index_path = Path(manifest_path).parent / "source-line-index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    export_to_source = {int(row["export_line"]): int(row["source_line"]) for row in index}
+    records = _read_jsonl(raw_path)
+    if len(records) != len(index):
+        raise ValueError(f"raw trace has {len(records)} records but source index has {len(index)}")
+
+    turn_map: dict[str, int] = {}
+    current_turn: int | None = None
+    events: list[dict[str, Any]] = []
+    omitted: Counter[str] = Counter()
+
+    def next_turn() -> int:
+        nonlocal current_turn
+        current_turn = (current_turn or 0) + 1
+        return current_turn
+
+    for export_line, record in enumerate(records, 1):
+        source_line = export_to_source[export_line]
+        payload = record.get("payload") or {}
+        kind = record.get("type")
+        payload_type = payload.get("type")
+        turn_id = _turn_id(payload)
+
+        if kind == "event_msg" and payload_type == "task_started":
+            if turn_id and turn_id not in turn_map:
+                turn_map[turn_id] = next_turn()
+            events.append({
+                "id": f"codex:{source_line}", "seq": source_line, "time": record.get("timestamp"),
+                "kind": "turn_start", "actor": "system", "turn": turn_map.get(turn_id or ""),
+                "source_type": "event_msg.task_started",
+                "metadata": {"export_line": export_line, "ordinal": record.get("ordinal"), "turn_id": turn_id},
+            })
+            continue
+        if kind == "event_msg" and payload_type == "task_complete":
+            events.append({
+                "id": f"codex:{source_line}", "seq": source_line, "time": record.get("timestamp"),
+                "kind": "turn_end", "actor": "system", "turn": turn_map.get(turn_id or ""),
+                "source_type": "event_msg.task_complete",
+                "metadata": {"export_line": export_line, "ordinal": record.get("ordinal"), "turn_id": turn_id},
+            })
+            continue
+
+        if kind == "response_item" and payload_type == "message":
+            role = payload.get("role")
+            text = _message_text(payload)
+            if role not in ("user", "assistant") or not text.strip():
+                omitted[f"response_item.message.{role}"] += 1
+                continue
+            events.append({
+                "id": f"codex:{source_line}", "seq": source_line, "time": record.get("timestamp"),
+                "kind": "user_message" if role == "user" else "assistant_message",
+                "actor": role, "turn": turn_map.get(turn_id or ""), "text": text,
+                "source_type": "response_item.message",
+                "metadata": {"export_line": export_line, "ordinal": record.get("ordinal"),
+                             "message_id": payload.get("id"), "phase": payload.get("phase"), "turn_id": turn_id},
+            })
+            continue
+
+        if kind == "response_item" and payload_type == "custom_tool_call":
+            events.append({
+                "id": f"codex:{source_line}", "seq": source_line, "time": record.get("timestamp"),
+                "kind": "tool_call", "actor": "assistant", "turn": turn_map.get(turn_id or ""),
+                "tool_name": payload.get("name"), "tool_call_id": payload.get("call_id"),
+                "arguments": {"input": payload.get("input")},
+                "source_type": "response_item.custom_tool_call",
+                "metadata": {"export_line": export_line, "ordinal": record.get("ordinal"),
+                             "tool_call_record_id": payload.get("id"), "status": payload.get("status"), "turn_id": turn_id},
+            })
+            continue
+
+        if kind == "response_item" and payload_type == "custom_tool_call_output":
+            text = _output_text(payload)
+            codes = _exit_codes(text)
+            is_error = any(code != 0 for code in codes) if codes else None
+            events.append({
+                "id": f"codex:{source_line}", "seq": source_line, "time": record.get("timestamp"),
+                "kind": "tool_result", "actor": "tool", "turn": turn_map.get(turn_id or ""),
+                "tool_call_id": payload.get("call_id"), "result": text, "is_error": is_error,
+                "source_type": "response_item.custom_tool_call_output",
+                "metadata": {"export_line": export_line, "ordinal": record.get("ordinal"),
+                             "tool_result_record_id": payload.get("id"), "exit_codes": codes, "turn_id": turn_id},
+            })
+            continue
+
+        if kind == "event_msg" and payload_type == "item_completed":
+            item_type = (payload.get("item") or {}).get("type") or "unknown"
+            omitted[f"event_msg.item_completed.{item_type}"] += 1
+            continue
+        omitted[f"{kind}.{payload_type}" if payload_type else str(kind)] += 1
+
+    events.sort(key=lambda e: e["seq"])
+    seqs = [e["seq"] for e in events]
+    raw_sha = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    coverage = {
+        "source_format": "codex-rollout-filtered-turn-export",
+        "source_file": str(raw_path),
+        "source_sha256": raw_sha,
+        "seq_from": min(seqs),
+        "seq_to": max(seqs),
+        "raw_events_in_range": len(records),
+        "normalized_events": len(events),
+        "omitted_event_counts": dict(sorted(omitted.items())),
+        "reasoning_blocks_included": 0,
+        "reasoning_blocks_omitted": 0,
+        "tool_results_truncated": 0,
+        "notes": [
+            "Records are the provided filtered Codex export, with original source line numbers preserved by source-line-index.json; seq and ids use codex:<source_line>.",
+            "Canonical response_item messages/tool calls/tool outputs are included; duplicate event_msg item_completed records, command execution/MCP echoes, and turn_context records are omitted and counted.",
+            "Reasoning and system/developer instructions were already omitted by the supplied export and are not present in this trace.",
+            "Source archive reported by manifest: " + str(manifest.get("archive")) + " (sha256 " + str(manifest.get("archive_sha256")) + ").",
+        ],
+    }
+    return RunTrace.model_validate({
+        "id": "c03-codex-1150-1228", "harness": "codex", "session_id": manifest.get("thread_id"),
+        "events": events, "coverage": coverage,
+    })

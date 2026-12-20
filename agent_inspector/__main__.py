@@ -11,7 +11,7 @@ from pathlib import Path
 from .dsh import build_dsh_trace
 from .examiner import DeepSeekClient, ExaminerError, examine
 from .models import AgentProfile, Finding, RunTrace
-from .scoring import load_control_spec, score_c01, score_c02, score_g01_control, score_verdict_control
+from .scoring import load_control_spec, score_c01, score_c02, score_c03, score_g01_control, score_verdict_control
 from .validate import validate_finding_evidence
 
 
@@ -62,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     c02_parser.add_argument("--finding", required=True, type=Path)
     c02_parser.add_argument("--trace", required=True, type=Path)
     c02_parser.add_argument("--out", type=Path)
+
+    c03_parser = sub.add_parser("score-c03", help="mechanically score a C03 Finding against its pre-registered rubric")
+    c03_parser.add_argument("--finding", required=True, type=Path)
+    c03_parser.add_argument("--trace", required=True, type=Path)
+    c03_parser.add_argument("--out", type=Path)
 
     args = parser.parse_args(argv)
     if args.command == "slice-dsh":
@@ -115,6 +120,15 @@ def main(argv: list[str] | None = None) -> int:
         trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
         finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
         report = score_c02(finding, trace)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"overall": report.overall, "score_percent": report.score_percent, "counts": report.counts}))
+        return 0
+    if args.command == "score-c03":
+        trace = RunTrace.model_validate_json(args.trace.read_text(encoding="utf-8"))
+        finding = Finding.model_validate_json(args.finding.read_text(encoding="utf-8"))
+        report = score_c03(finding, trace)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
